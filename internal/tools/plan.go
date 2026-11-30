@@ -1,0 +1,99 @@
+package tools
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"fmt"
+	"strings"
+	"sync"
+	"time"
+)
+
+// Step kinds. Each kind needs its own switch at plan time and again at apply time.
+const (
+	kindCreate = "create"
+	kindChange = "change"
+	kindDelete = "delete"
+	kindExec   = "exec"
+)
+
+// planTTL is how long a plan can be applied.
+const planTTL = 15 * time.Minute
+
+// maxSteps keeps plans reviewable.
+const maxSteps = 20
+
+// step is one checked, priced action. run does it; verify (optional) reads back what run wrote.
+type step struct {
+	Op      string         `json:"op"`
+	Project string         `json:"project"`
+	Target  string         `json:"target"`
+	Kind    string         `json:"kind"`
+	Summary string         `json:"summary"`
+	Changes map[string]any `json:"changes,omitempty"`
+	Warning string         `json:"warning,omitempty"`
+
+	run func(ctx context.Context) (map[string]any, error)
+}
+
+type plan struct {
+	ID      string
+	Steps   []*step
+	Expect  string
+	Expires time.Time
+}
+
+// expectText counts the steps by kind, e.g. "1 create, 2 change, 0 delete, 0 exec". The caller
+// has to send it back unchanged with the apply, so the count it approves is the count it gets.
+func expectText(steps []*step) string {
+	n := map[string]int{}
+	for _, s := range steps {
+		n[s.Kind]++
+	}
+	return fmt.Sprintf("%d create, %d change, %d delete, %d exec", n[kindCreate], n[kindChange], n[kindDelete], n[kindExec])
+}
+
+// plans holds plans in memory. A plan lives only in the process that made it, and is used once.
+type plans struct {
+	mu  sync.Mutex
+	m   map[string]*plan
+	now func() time.Time
+}
+
+func newPlans() *plans { return &plans{m: map[string]*plan{}, now: time.Now} }
+
+func (p *plans) put(steps []*step) *plan {
+	b := make([]byte, 12)
+	_, _ = rand.Read(b)
+	pl := &plan{ID: "p-" + hex.EncodeToString(b), Steps: steps, Expect: expectText(steps), Expires: p.now().Add(planTTL)}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	for id, old := range p.m {
+		if p.now().After(old.Expires) {
+			delete(p.m, id)
+		}
+	}
+	p.m[pl.ID] = pl
+	return pl
+}
+
+// take removes and returns the plan if it exists, has not expired and expect matches. A wrong
+// expect leaves the plan in place.
+func (p *plans) take(id, expect string) (*plan, error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	pl, ok := p.m[strings.TrimSpace(id)]
+	if !ok {
+		return nil, fmt.Errorf("plan %q is unknown, already applied, or from a server process that has restarted. Make a new plan with incus_plan", id)
+	}
+	if p.now().After(pl.Expires) {
+		delete(p.m, pl.ID)
+		return nil, fmt.Errorf("plan %s expired at %s. Make a new plan with incus_plan", pl.ID, pl.Expires.UTC().Format(time.RFC3339))
+	}
+	if strings.TrimSpace(expect) != pl.Expect {
+		return nil, fmt.Errorf("expect %q does not match the plan's %q. Send the plan's expect text unchanged", expect, pl.Expect)
+	}
+	delete(p.m, pl.ID)
+	return pl, nil
+}

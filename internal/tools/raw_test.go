@@ -1,0 +1,116 @@
+package tools_test
+
+import (
+	"strings"
+	"testing"
+
+	"github.com/androsmeda/incus-mcp/internal/fake"
+)
+
+func TestRawGet(t *testing.T) {
+	f := fake.New(t)
+	cs := session(t, f, nil)
+
+	out := call(t, cs, "incus_get", map[string]any{"path": "/1.0/instances/web"}, false)
+	if out["route"] != "/1.0/instances/{name}" || out["etag"] == "" {
+		t.Fatalf("route or etag: %v", out)
+	}
+	cfg := out["metadata"].(map[string]any)["config"].(map[string]any)
+	if cfg["environment.DB_PASSWORD"] != "<hidden>" || cfg["limits.cpu"] != "2" {
+		t.Fatalf("masking: %v", cfg)
+	}
+	last := f.Requests[len(f.Requests)-1]
+	if !strings.Contains(last, "project=default") {
+		t.Fatalf("project not sent: %s", last)
+	}
+
+	for path, want := range map[string]string{
+		"/1.0/instancez":       "no route",
+		"/1.0/../etc":          "relative",
+		"https://x/1.0/images": "plain API path",
+	} {
+		if e := call(t, cs, "incus_get", map[string]any{"path": path}, true)["error"].(string); !strings.Contains(e, want) {
+			t.Errorf("%s: %s", path, e)
+		}
+	}
+}
+
+func TestAPIStepKindsAndETag(t *testing.T) {
+	f := fake.New(t)
+	cs, _ := changeSession(t, f, true, false, false)
+
+	// exec through the raw API needs the exec switch, like the exec op.
+	if e := planErr(t, cs, map[string]any{"op": "api", "method": "POST", "path": "/1.0/instances/web/exec", "body": map[string]any{"command": []any{"id"}}}); !strings.Contains(e, "INCUS_MCP_EXEC") {
+		t.Fatalf("raw exec: %s", e)
+	}
+	if e := planErr(t, cs, map[string]any{"op": "api", "method": "POST", "path": "/1.0/instances/web/files?path=/etc/passwd"}); !strings.Contains(e, "INCUS_MCP_EXEC") {
+		t.Fatalf("raw file write: %s", e)
+	}
+	if e := planErr(t, cs, map[string]any{"op": "api", "method": "PUT", "path": "/1.0/instances/web", "body": map[string]any{"restore": "before-upgrade"}}); !strings.Contains(e, "INCUS_MCP_DELETE") {
+		t.Fatalf("raw restore: %s", e)
+	}
+	if e := planErr(t, cs, map[string]any{"op": "api", "method": "GET", "path": "/1.0/instances"}); !strings.Contains(e, "incus_get") {
+		t.Fatalf("raw GET: %s", e)
+	}
+	if e := planErr(t, cs, map[string]any{"op": "api", "method": "PATCH", "path": "/1.0/instances"}); !strings.Contains(e, "no PATCH") {
+		t.Fatalf("unknown method on a path: %s", e)
+	}
+
+	p := planOps(t, cs, map[string]any{"op": "api", "method": "PUT", "path": "/1.0/profiles/default",
+		"body": map[string]any{"config": map[string]any{"limits.memory": "2GiB"}, "devices": map[string]any{}}})
+	st := p["steps"].([]any)[0].(map[string]any)
+	if st["kind"] != "change" || st["changes"].(map[string]any)["before"] == nil {
+		t.Fatalf("api step: %v", st)
+	}
+	f.Profiles["default"].Description = "changed by someone"
+	out := apply(t, cs, p)
+	if out["ok"] != false || !strings.Contains(out["failed"].(map[string]any)["error"].(string), "changed after the plan") {
+		t.Fatalf("stale raw PUT: %v", out)
+	}
+}
+
+func TestProfileSteps(t *testing.T) {
+	f := fake.New(t)
+	cs, _ := changeSession(t, f, true, true, false)
+
+	if e := planErr(t, cs, map[string]any{"op": "profile-delete", "name": "default"}); !strings.Contains(e, "used by") {
+		t.Fatalf("delete a used profile: %s", e)
+	}
+	if e := planErr(t, cs, map[string]any{"op": "profile-create", "name": "default"}); !strings.Contains(e, "already exists") {
+		t.Fatalf("create existing: %s", e)
+	}
+	p := planOps(t, cs, map[string]any{"op": "profile-create", "name": "small", "config": map[string]any{"limits.cpu": "1"},
+		"devices": map[string]any{"eth0": map[string]any{"type": "nic", "network": "incusbr0"}}})
+	if out := apply(t, cs, p); out["ok"] != true {
+		t.Fatalf("create: %v", out)
+	}
+	if f.Profiles["small"] == nil || f.Profiles["small"].Config["limits.cpu"] != "1" || f.Profiles["small"].Devices["eth0"]["network"] != "incusbr0" {
+		t.Fatalf("created: %+v", f.Profiles["small"])
+	}
+
+	p = planOps(t, cs, map[string]any{"op": "profile-update", "name": "small", "config": map[string]any{"limits.cpu": "2"}, "remove_devices": []any{"eth0"}})
+	changes := p["steps"].([]any)[0].(map[string]any)["changes"].(map[string]any)
+	if changes["config"].(map[string]any)["limits.cpu"].(map[string]any)["from"] != "1" || changes["devices"] == nil {
+		t.Fatalf("update diff: %v", changes)
+	}
+	if out := apply(t, cs, p); out["ok"] != true {
+		t.Fatalf("update: %v", out)
+	}
+	if f.Profiles["small"].Config["limits.cpu"] != "2" || len(f.Profiles["small"].Devices) != 0 {
+		t.Fatalf("updated: %+v", f.Profiles["small"])
+	}
+	if e := planErr(t, cs, map[string]any{"op": "profile-update", "name": "small", "config": map[string]any{"limits.cpu": "2"}}); !strings.Contains(e, "nothing to change") {
+		t.Fatalf("no-op: %s", e)
+	}
+
+	p = planOps(t, cs, map[string]any{"op": "profile-delete", "name": "small"})
+	if out := apply(t, cs, p); out["ok"] != true || f.Profiles["small"] != nil {
+		t.Fatalf("delete: %v", out)
+	}
+	if e := planErr(t, cs, map[string]any{"op": "network-update", "name": "incusbr0", "devices": map[string]any{"x": map[string]any{}}}); !strings.Contains(e, "no devices") {
+		t.Fatalf("network devices: %s", e)
+	}
+	if e := planErr(t, cs, map[string]any{"op": "volume-create", "name": "v"}); !strings.Contains(e, "pool is required") {
+		t.Fatalf("volume without pool: %s", e)
+	}
+}
