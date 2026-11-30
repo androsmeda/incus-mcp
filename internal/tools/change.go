@@ -1,0 +1,286 @@
+package tools
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"regexp"
+	"strings"
+	"time"
+
+	"github.com/google/jsonschema-go/jsonschema"
+	"github.com/modelcontextprotocol/go-sdk/mcp"
+)
+
+// opIn is one requested change. Which fields apply depends on op; the descriptions say which.
+type opIn struct {
+	Op      string `json:"op" jsonschema:"What to do. See the tool description for each op's fields"`
+	Name    string `json:"name,omitempty" jsonschema:"The instance (or other object) the op is about"`
+	Project string `json:"project,omitempty" jsonschema:"Incus project. Default: the server's configured project"`
+
+	Image       string                       `json:"image,omitempty" jsonschema:"instance-create: images:<alias> from the public image server (e.g. images:debian/13), or a local alias or fingerprint"`
+	Type        string                       `json:"type,omitempty" jsonschema:"instance-create: container (default) or virtual-machine"`
+	Profiles    []string                     `json:"profiles,omitempty" jsonschema:"instance-create: profiles (default: default). instance-update: replaces the profile list"`
+	Config      map[string]string            `json:"config,omitempty" jsonschema:"instance-create: config. instance-update: keys to set"`
+	Devices     map[string]map[string]string `json:"devices,omitempty" jsonschema:"instance-create: devices. instance-update: devices to add or replace, by device name"`
+	Unset       []string                     `json:"unset,omitempty" jsonschema:"instance-update: config keys to remove"`
+	Remove      []string                     `json:"remove_devices,omitempty" jsonschema:"instance-update: device names to remove"`
+	Description *string                      `json:"description,omitempty" jsonschema:"instance-create, instance-update: description"`
+	Start       bool                         `json:"start,omitempty" jsonschema:"instance-create: start it once created"`
+
+	Action  string `json:"action,omitempty" jsonschema:"instance-state: start, stop, restart, freeze or unfreeze"`
+	Force   bool   `json:"force,omitempty" jsonschema:"instance-state: force stop or restart. instance-delete: stop a running instance first"`
+	Timeout int    `json:"timeout,omitempty" jsonschema:"instance-state: seconds for a clean stop before failing (default 30). exec: seconds before giving up waiting (default 60, at most 600)"`
+
+	NewName string `json:"new_name,omitempty" jsonschema:"instance-rename: the new name (the instance must be stopped)"`
+
+	Snapshot string `json:"snapshot,omitempty" jsonschema:"snapshot-create (optional, default snap-<UTC time>), snapshot-restore, snapshot-delete: the snapshot name"`
+	Stateful bool   `json:"stateful,omitempty" jsonschema:"snapshot-create: include the running memory state"`
+	Expires  string `json:"expires,omitempty" jsonschema:"snapshot-create: expiry as a Go duration, e.g. 72h"`
+
+	Method string `json:"method,omitempty" jsonschema:"api: POST, PUT, PATCH or DELETE"`
+	Path   string `json:"path,omitempty" jsonschema:"api: the API path under /1.0, with an optional query string"`
+	Body   any    `json:"body,omitempty" jsonschema:"api: the JSON body, as the Incus REST API documents it"`
+	Pool   string `json:"pool,omitempty" jsonschema:"volume-*: the storage pool"`
+
+	Command []string          `json:"command,omitempty" jsonschema:"exec: the command and its arguments, run without a shell (use [\"sh\",\"-c\",\"...\"] for one)"`
+	Env     map[string]string `json:"env,omitempty" jsonschema:"exec: extra environment variables"`
+	Cwd     string            `json:"cwd,omitempty" jsonschema:"exec: working directory"`
+	User    *uint32           `json:"user,omitempty" jsonschema:"exec: uid to run as (default 0)"`
+}
+
+type planIn struct {
+	Ops []opIn `json:"ops" jsonschema:"The changes, applied in this order. At most 20"`
+}
+
+type applyIn struct {
+	PlanID string `json:"plan_id" jsonschema:"The plan_id from incus_plan"`
+	Expect string `json:"expect" jsonschema:"The plan's expect text, unchanged, e.g. '0 create, 1 change, 0 delete, 0 exec'"`
+}
+
+// builder checks one op against the live server and returns the step that would do it.
+type builder func(d *Deps, in opIn) (*step, error)
+
+var builders = map[string]builder{}
+
+// opDocs describes each op for the tool description, in this order.
+var opDocs []string
+
+func addOp(name, doc string, b builder) {
+	builders[name] = b
+	opDocs = append(opDocs, "- "+name+": "+doc)
+}
+
+const planDesc = `Plans changes to Incus without making them. Returns a plan_id, every step with what it would change, and an expect text such as "0 create, 1 change, 0 delete, 0 exec". Nothing is written until incus_apply is called with that plan_id and expect. Plans expire after 15 minutes and are used once. A step is refused at plan time when its object is missing, already in the wanted state, or needs a switch this server does not have (INCUS_MCP_WRITE for create and change, INCUS_MCP_DELETE for delete and snapshot-restore, INCUS_MCP_EXEC for exec).
+
+Ops:
+`
+
+const applyDesc = `Applies a plan from incus_plan. Send its plan_id and its expect text unchanged. Steps run in order; each uses the ETag Incus gave at plan time, so a step whose object changed since the plan is refused by Incus, and the apply stops there. Writes are read back and checked. The answer lists each step's result, and which steps did not run. Every step is written to the audit log.`
+
+func registerChanges(s *mcp.Server, d *Deps) {
+	in, err := jsonschema.For[planIn](nil)
+	if err != nil {
+		panic(err)
+	}
+	ops := make([]any, 0, len(builders))
+	for _, doc := range opDocs {
+		name, _, _ := strings.Cut(strings.TrimPrefix(doc, "- "), ":")
+		ops = append(ops, name)
+	}
+	in.Properties["ops"].Items.Properties["op"].Enum = ops
+	in.Properties["ops"].MaxItems = ptr(maxSteps)
+	in.Properties["ops"].MinItems = ptr(1)
+
+	mcp.AddTool(s, &mcp.Tool{
+		Name:        "incus_plan",
+		Description: planDesc + strings.Join(opDocs, "\n"),
+		InputSchema: in,
+		Annotations: &mcp.ToolAnnotations{Title: "Plan changes", ReadOnlyHint: true, OpenWorldHint: ptr(false)},
+	}, func(ctx context.Context, _ *mcp.CallToolRequest, in planIn) (*mcp.CallToolResult, any, error) {
+		out, err := d.plan(in)
+		return nil, out, err
+	})
+
+	mcp.AddTool(s, &mcp.Tool{
+		Name:        "incus_apply",
+		Description: applyDesc,
+		Annotations: &mcp.ToolAnnotations{Title: "Apply a plan", DestructiveHint: ptr(true), OpenWorldHint: ptr(false)},
+	}, func(ctx context.Context, _ *mcp.CallToolRequest, in applyIn) (*mcp.CallToolResult, any, error) {
+		out, err := d.apply(ctx, in)
+		return nil, out, err
+	})
+}
+
+func (d *Deps) plan(in planIn) (any, error) {
+	if len(in.Ops) == 0 {
+		return nil, errors.New("ops is empty")
+	}
+	if len(in.Ops) > maxSteps {
+		return nil, fmt.Errorf("at most %d ops per plan, got %d", maxSteps, len(in.Ops))
+	}
+	steps := make([]*step, 0, len(in.Ops))
+	for i, op := range in.Ops {
+		b, ok := builders[op.Op]
+		if !ok {
+			return nil, fmt.Errorf("op %d: unknown op %q", i+1, op.Op)
+		}
+		if strings.TrimSpace(op.Project) == "" {
+			op.Project = d.Cfg.Project
+		}
+		st, err := b(d, op)
+		if err != nil {
+			return nil, fmt.Errorf("op %d (%s %s): %w", i+1, op.Op, op.Name, err)
+		}
+		st.Op, st.Project = op.Op, op.Project
+		if err := d.allowed(st.Kind); err != nil {
+			return nil, fmt.Errorf("op %d (%s %s): %w", i+1, op.Op, op.Name, err)
+		}
+		steps = append(steps, st)
+	}
+	pl := d.plans.put(steps)
+	if err := d.Audit.Write("plan", map[string]any{"plan_id": pl.ID, "expect": pl.Expect, "steps": steps}); err != nil {
+		return nil, err
+	}
+	return map[string]any{
+		"plan_id": pl.ID,
+		"expect":  pl.Expect,
+		"expires": pl.Expires.UTC().Format(time.RFC3339),
+		"steps":   steps,
+		"next":    "Review the steps. To make the changes, call incus_apply with this plan_id and expect.",
+	}, nil
+}
+
+// allowed checks the server's switches for a kind of step.
+func (d *Deps) allowed(kind string) error {
+	switch kind {
+	case kindCreate, kindChange:
+		if !d.Cfg.Write {
+			return errors.New("this server does not apply changes (INCUS_MCP_WRITE is not set)")
+		}
+	case kindDelete:
+		if !d.Cfg.Write || !d.Cfg.Delete {
+			return errors.New("this server does not delete or restore (it needs INCUS_MCP_WRITE=1 and INCUS_MCP_DELETE=1)")
+		}
+	case kindExec:
+		if !d.Cfg.Exec {
+			return errors.New("this server does not run commands in instances (INCUS_MCP_EXEC is not set)")
+		}
+	}
+	return nil
+}
+
+func (d *Deps) apply(ctx context.Context, in applyIn) (any, error) {
+	pl, err := d.plans.take(in.PlanID, in.Expect)
+	if err != nil {
+		return nil, err
+	}
+	results := make([]map[string]any, 0, len(pl.Steps))
+	for i, st := range pl.Steps {
+		if err := d.allowed(st.Kind); err != nil { // the switches may not change, but check again
+			return d.stopped(pl, results, i, err), nil
+		}
+		out, err := st.run(ctx)
+		entry := map[string]any{"plan_id": pl.ID, "step": i + 1, "op": st.Op, "project": st.Project, "target": st.Target, "kind": st.Kind}
+		if err != nil {
+			entry["error"] = err.Error()
+		} else {
+			entry["result"] = out
+		}
+		if aerr := d.Audit.Write("apply", entry); aerr != nil {
+			return d.stopped(pl, append(results, entry), i+1, fmt.Errorf("audit log failed, stopping: %w", aerr)), nil
+		}
+		if err != nil {
+			return d.stopped(pl, results, i, err), nil
+		}
+		results = append(results, map[string]any{"step": i + 1, "op": st.Op, "target": st.Target, "ok": true, "result": out})
+	}
+	return map[string]any{"plan_id": pl.ID, "ok": true, "steps": results}, nil
+}
+
+// stopped reports an apply that ended at step index failed (0-based) with err.
+func (d *Deps) stopped(pl *plan, done []map[string]any, failed int, err error) map[string]any {
+	notRun := []string{}
+	for _, st := range pl.Steps[min(failed+1, len(pl.Steps)):] {
+		notRun = append(notRun, st.Op+" "+st.Target)
+	}
+	return map[string]any{
+		"plan_id": pl.ID,
+		"ok":      false,
+		"steps":   done,
+		"failed":  map[string]any{"step": failed + 1, "op": pl.Steps[failed].Op, "target": pl.Steps[failed].Target, "error": staleHint(err)},
+		"not_run": notRun,
+		"note":    "The steps before the failed one were applied and are not undone. Read the current state and make a new plan.",
+	}
+}
+
+func staleHint(err error) string {
+	msg := err.Error()
+	if strings.Contains(msg, "ETag") || strings.Contains(msg, "Precondition") {
+		return msg + " (the object changed after the plan was made)"
+	}
+	return msg
+}
+
+// wait waits for an Incus operation, bounded by ctx.
+type waiter interface {
+	WaitContext(ctx context.Context) error
+}
+
+func wait(ctx context.Context, op waiter, limit time.Duration) error {
+	ctx, cancel := context.WithTimeout(ctx, limit)
+	defer cancel()
+	return op.WaitContext(ctx)
+}
+
+var nameRE = regexp.MustCompile(`^[a-zA-Z][a-zA-Z0-9-]{0,62}$`)
+
+func validName(what, n string) error {
+	if !nameRE.MatchString(n) || strings.HasSuffix(n, "-") {
+		return fmt.Errorf("%s %q is not valid: letters, digits and hyphens, starting with a letter, at most 63 characters", what, n)
+	}
+	return nil
+}
+
+// masked returns a copy of a config diff with secret values hidden, for plans and the audit log.
+func maskedDiff(before, after map[string]string) map[string]any {
+	diff := map[string]any{}
+	keys := map[string]bool{}
+	for k := range before {
+		keys[k] = true
+	}
+	for k := range after {
+		keys[k] = true
+	}
+	for k := range keys {
+		b, inB := before[k]
+		a, inA := after[k]
+		if inB == inA && b == a {
+			continue
+		}
+		if secretKey.MatchString(k) {
+			if inB {
+				b = hidden
+			}
+			if inA {
+				a = hidden
+			}
+		}
+		switch {
+		case !inB:
+			diff[k] = map[string]any{"set": a}
+		case !inA:
+			diff[k] = map[string]any{"unset": b}
+		default:
+			diff[k] = map[string]any{"from": b, "to": a}
+		}
+	}
+	return diff
+}
+
+func jsonEqual(a, b any) bool {
+	x, _ := json.Marshal(a)
+	y, _ := json.Marshal(b)
+	return string(x) == string(y)
+}

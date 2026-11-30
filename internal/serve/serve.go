@@ -1,0 +1,76 @@
+// Package serve runs the MCP server over stdio or streamable HTTP.
+//
+// HTTP mode is meant to sit behind a gateway or on localhost: every request needs exactly one
+// "Authorization: Bearer <INCUS_MCP_HTTP_TOKEN>" header and a Host header from the allow-list
+// (which also stops DNS rebinding). It speaks plain HTTP; do not publish the port to a network
+// you do not trust.
+package serve
+
+import (
+	"context"
+	"crypto/subtle"
+	"errors"
+	"log/slog"
+	"net/http"
+	"strings"
+	"time"
+
+	"github.com/modelcontextprotocol/go-sdk/mcp"
+
+	"github.com/androsmeda/incus-mcp/internal/config"
+)
+
+// Stdio serves one client on stdin and stdout until it disconnects.
+func Stdio(ctx context.Context, s *mcp.Server) error {
+	return s.Run(ctx, &mcp.StdioTransport{})
+}
+
+// HTTP serves streamable HTTP at /mcp until ctx ends.
+func HTTP(ctx context.Context, s *mcp.Server, c *config.Config, log *slog.Logger) error {
+	srv := &http.Server{
+		Addr:              c.HTTPAddr,
+		Handler:           Handler(s, c),
+		ReadHeaderTimeout: 10 * time.Second,
+	}
+	go func() {
+		<-ctx.Done()
+		shutdown, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		_ = srv.Shutdown(shutdown)
+	}()
+	log.Info("listening", "addr", c.HTTPAddr, "path", "/mcp", "allowed_hosts", strings.Join(c.AllowedHosts, ","))
+	if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+		return err
+	}
+	return nil
+}
+
+// Handler is the HTTP handler: the checks, then the SDK's stateless streamable handler.
+func Handler(s *mcp.Server, c *config.Config) http.Handler {
+	mcpHandler := mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server { return s },
+		&mcp.StreamableHTTPOptions{Stateless: true, JSONResponse: true})
+	token := []byte(c.HTTPToken)
+	hosts := map[string]bool{}
+	for _, h := range c.AllowedHosts {
+		hosts[strings.ToLower(h)] = true
+	}
+
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/mcp" {
+			http.NotFound(w, r)
+			return
+		}
+		if !hosts[strings.ToLower(r.Host)] {
+			http.Error(w, "host not allowed", http.StatusForbidden)
+			return
+		}
+		auth := r.Header.Values("Authorization")
+		if len(auth) != 1 || !strings.HasPrefix(auth[0], "Bearer ") ||
+			subtle.ConstantTimeCompare([]byte(strings.TrimPrefix(auth[0], "Bearer ")), token) != 1 {
+			w.Header().Set("WWW-Authenticate", `Bearer realm="incus-mcp"`)
+			http.Error(w, "unauthorized", http.StatusUnauthorized)
+			return
+		}
+		mcpHandler.ServeHTTP(w, r)
+	})
+}
