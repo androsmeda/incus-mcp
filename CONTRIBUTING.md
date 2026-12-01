@@ -6,7 +6,10 @@ Issues and pull requests are welcome. Before adding a dependency, open an issue:
 
 - `go test ./...` runs the whole suite. It drives the real Incus client library against the fake Incus server in `internal/fake`, over HTTPS with a pinned certificate.
 - `go test -race ./...` needs cgo. Without a C toolchain (on Windows, for example), run it in a container: `docker run --rm -v "$PWD:/src" -w /src golang:1.26 go test -race ./...` (in Git Bash, prefix it with `MSYS_NO_PATHCONV=1`).
-- `gofmt -l .` must print nothing and `go vet ./...` must pass. CI runs gofmt, vet and the race tests on every push and pull request.
+- `gofmt -l .` must print nothing and `go vet ./...` must pass.
+- `golangci-lint run` must report 0 issues, with the settings in `.golangci.yml` (CI uses golangci-lint v2.15.0).
+- `go run golang.org/x/vuln/cmd/govulncheck@v1.10.0 ./...` must find no vulnerabilities.
+- CI runs all of these and the race tests on every push and pull request. `main` accepts only commits whose CI check has passed.
 - `docker build -t incus-mcp:local .` builds the image: a static binary on distroless, non-root, HTTP mode on.
 
 ## Layout

@@ -110,12 +110,19 @@ func New(t *testing.T) *Incus {
 	return f
 }
 
+// URL is the fake's https:// address.
+func (f *Incus) URL() string { return f.srv.URL }
+
+// CertPEM is the fake's server certificate, for pinning.
+func (f *Incus) CertPEM() string {
+	return string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: f.srv.Certificate().Raw}))
+}
+
 // Client connects the real Incus client library to the fake over HTTPS, pinning the fake's
 // certificate the way the incus CLI pins a remote's.
 func (f *Incus) Client(t *testing.T) incus.InstanceServer {
 	t.Helper()
-	cert := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: f.srv.Certificate().Raw})
-	c, err := incus.ConnectIncus(f.srv.URL, &incus.ConnectionArgs{TLSServerCert: string(cert), SkipGetEvents: true})
+	c, err := incus.ConnectIncus(f.URL(), &incus.ConnectionArgs{TLSServerCert: f.CertPEM(), SkipGetEvents: true})
 	if err != nil {
 		t.Fatalf("connect to fake: %v", err)
 	}
