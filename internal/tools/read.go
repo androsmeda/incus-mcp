@@ -518,6 +518,9 @@ func (d *Deps) cluster(_ context.Context, _ struct{}) (any, error) {
 	if err != nil {
 		return nil, fail("list cluster members", err)
 	}
+	for i := range members {
+		members[i].Config = maskConfig(members[i].Config)
+	}
 	return map[string]any{"clustered": true, "members": members}, nil
 }
 

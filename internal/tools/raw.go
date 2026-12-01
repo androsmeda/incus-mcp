@@ -19,7 +19,7 @@ import (
 const rawCap = 256 << 10
 
 func init() {
-	addOp("api", "any other write to the Incus REST API: method (POST, PUT, PATCH or DELETE), path (e.g. /1.0/profiles/web/...) and body. The method and path are checked against the Incus REST spec. A PUT or PATCH shows the object before the change and sends its ETag. Kinds: DELETE counts as delete, exec and file writes inside an instance as exec, a restore as delete, everything else as change.", buildAPI)
+	addOp("api", "any other write to the Incus REST API: method (POST, PUT, PATCH or DELETE), path (e.g. /1.0/profiles/web/...) and body. The method and path are checked against the Incus REST spec. A PUT or PATCH shows the object before the change and sends its ETag. Kinds: DELETE, a restore and a rebuild count as delete; exec, console, file writes and instance metadata or templates as exec; everything else as change.", buildAPI)
 }
 
 func registerRawRead(s *mcp.Server, d *Deps) {
@@ -102,10 +102,12 @@ func maskAny(v any) any {
 // rawKind decides which switch a raw write needs.
 func rawKind(method, tmpl string, body any) string {
 	switch {
-	case method == "DELETE":
+	case method == "DELETE", strings.HasSuffix(tmpl, "/rebuild"): // a rebuild wipes the disk
 		return kindDelete
-	case strings.HasPrefix(tmpl, "/1.0/instances/{name}/") &&
-		(strings.HasSuffix(tmpl, "/exec") || strings.HasSuffix(tmpl, "/console") || strings.Contains(tmpl, "/files")):
+	case strings.HasSuffix(tmpl, "/files"), // instance files, and files in a volume an instance may mount
+		strings.HasPrefix(tmpl, "/1.0/instances/{name}/") &&
+			(strings.HasSuffix(tmpl, "/exec") || strings.HasSuffix(tmpl, "/console") || strings.Contains(tmpl, "/metadata")):
+		// metadata templates are written into the instance's disk when it starts
 		return kindExec
 	}
 	if m, ok := body.(map[string]any); ok {
