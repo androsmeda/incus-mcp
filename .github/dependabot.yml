@@ -22,6 +22,11 @@ updates:
     directory: /
     schedule:
       interval: weekly
+    ignore:
+      # The builder follows the go directive in go.mod, so a new Go minor version moves both
+      # together, on purpose. Patch releases still come in.
+      - dependency-name: golang
+        update-types: ["version-update:semver-minor", "version-update:semver-major"]
     groups:
       base-images:
         patterns: ["*"]

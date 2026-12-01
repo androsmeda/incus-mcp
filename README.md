@@ -67,6 +67,8 @@ go install github.com/androsmeda/incus-mcp@latest
 
 Each tagged release has binaries for Linux, macOS and Windows (amd64 and arm64) with checksums and SBOMs on the [Releases](https://github.com/androsmeda/incus-mcp/releases) page, and the image `ghcr.io/androsmeda/incus-mcp:vX.Y.Z` (also `:latest`) for amd64 and arm64: a static binary on distroless, non-root, HTTP mode on. GitHub attests the build provenance of both, so `gh attestation verify <file> --repo androsmeda/incus-mcp` or `gh attestation verify oci://ghcr.io/androsmeda/incus-mcp:vX.Y.Z --repo androsmeda/incus-mcp` checks where a binary or image came from. Every commit on `main` also gets an amd64 image tagged with its commit SHA.
 
+Each release is also listed in the [MCP Registry](https://registry.modelcontextprotocol.io) as `io.github.androsmeda/incus-mcp`. The entry runs the image over stdio, with your certificate directory mounted read-only at `/certs` and every switch off by default.
+
 ## Connecting to Incus
 
 By default it uses the `incus` CLI's config (`~/.config/incus/config.yml`, or `$INCUS_CONF`): if `incus list` works for you, this works too, with the same remote and certificate. `INCUS_MCP_REMOTE` picks a remote other than the default.

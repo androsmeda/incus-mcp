@@ -1,0 +1,92 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+  "name": "io.github.androsmeda/incus-mcp",
+  "title": "Incus",
+  "description": "Reads an Incus server or cluster and changes it through a reviewed plan and one apply.",
+  "repository": {
+    "url": "https://github.com/androsmeda/incus-mcp",
+    "source": "github"
+  },
+  "version": "0.1.1",
+  "packages": [
+    {
+      "registryType": "oci",
+      "identifier": "ghcr.io/androsmeda/incus-mcp:v0.1.1",
+      "transport": {
+        "type": "stdio"
+      },
+      "runtimeArguments": [
+        {
+          "type": "named",
+          "name": "--mount",
+          "value": "type=bind,src={certs_dir},dst=/certs,readonly",
+          "description": "Mount the certificate directory read-only at /certs",
+          "isRequired": true,
+          "variables": {
+            "certs_dir": {
+              "description": "Host directory with client.crt and client.key (a client certificate Incus trusts) and server.crt (the Incus server's certificate, pinned)",
+              "format": "filepath",
+              "isRequired": true
+            }
+          }
+        }
+      ],
+      "environmentVariables": [
+        {
+          "name": "INCUS_MCP_URL",
+          "description": "Address of the Incus server, e.g. https://incus.example:8443",
+          "isRequired": true
+        },
+        {
+          "name": "INCUS_MCP_TRANSPORT",
+          "description": "The image serves HTTP by default; MCP clients that start the container need stdio",
+          "value": "stdio"
+        },
+        {
+          "name": "INCUS_MCP_CLIENT_CERT",
+          "description": "Client certificate inside the container",
+          "value": "/certs/client.crt"
+        },
+        {
+          "name": "INCUS_MCP_CLIENT_KEY",
+          "description": "Client key inside the container",
+          "value": "/certs/client.key"
+        },
+        {
+          "name": "INCUS_MCP_SERVER_CERT",
+          "description": "Pinned server certificate inside the container",
+          "value": "/certs/server.crt"
+        },
+        {
+          "name": "INCUS_MCP_PROJECT",
+          "description": "Incus project for tools called without one",
+          "default": "default"
+        },
+        {
+          "name": "INCUS_MCP_TOOLS",
+          "description": "read for the read tools only, all to add incus_plan and incus_apply",
+          "default": "read",
+          "choices": ["read", "all"]
+        },
+        {
+          "name": "INCUS_MCP_WRITE",
+          "description": "1 lets an apply create and change things",
+          "default": "0",
+          "choices": ["0", "1"]
+        },
+        {
+          "name": "INCUS_MCP_DELETE",
+          "description": "1 also lets an apply delete things and restore snapshots",
+          "default": "0",
+          "choices": ["0", "1"]
+        },
+        {
+          "name": "INCUS_MCP_EXEC",
+          "description": "1 lets an apply run commands inside instances",
+          "default": "0",
+          "choices": ["0", "1"]
+        }
+      ]
+    }
+  ]
+}

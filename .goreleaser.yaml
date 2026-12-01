@@ -47,6 +47,7 @@ dockers_v2:
       "index,manifest:org.opencontainers.image.revision": "{{ .FullCommit }}"
       "index,manifest:org.opencontainers.image.version": "{{ .Version }}"
       "index,manifest:org.opencontainers.image.licenses": "MIT"
+      "index,manifest:io.modelcontextprotocol.server.name": "io.github.androsmeda/incus-mcp"
 
 # One line per commit (short SHA and subject); the release notes are edited by hand before
 # they go out.
