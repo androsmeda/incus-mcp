@@ -65,7 +65,7 @@ Some answers carry text that whoever controls an instance can write: `incus_inst
 go install github.com/androsmeda/incus-mcp@latest
 ```
 
-Or the container image, `ghcr.io/androsmeda/incus-mcp:<commit sha>`, built from the `Dockerfile` here (static binary on distroless, non-root, HTTP mode on).
+Each tagged release has binaries for Linux, macOS and Windows (amd64 and arm64) with checksums and SBOMs on the [Releases](https://github.com/androsmeda/incus-mcp/releases) page, and the image `ghcr.io/androsmeda/incus-mcp:vX.Y.Z` (also `:latest`) for amd64 and arm64: a static binary on distroless, non-root, HTTP mode on. GitHub attests the build provenance of both, so `gh attestation verify <file> --repo androsmeda/incus-mcp` or `gh attestation verify oci://ghcr.io/androsmeda/incus-mcp:vX.Y.Z --repo androsmeda/incus-mcp` checks where a binary or image came from. Every commit on `main` also gets an amd64 image tagged with its commit SHA.
 
 ## Connecting to Incus
 
