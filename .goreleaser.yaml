@@ -48,9 +48,13 @@ dockers_v2:
       "index,manifest:org.opencontainers.image.version": "{{ .Version }}"
       "index,manifest:org.opencontainers.image.licenses": "MIT"
 
+# One line per commit (short SHA and subject); the release notes are edited by hand before
+# they go out.
 changelog:
-  use: github
+  use: git
   sort: asc
+  abbrev: 7
+  format: "{{ .SHA }} {{ .Message }}"
   filters:
     exclude:
       - "^Merge "
