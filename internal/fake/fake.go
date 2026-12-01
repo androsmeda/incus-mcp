@@ -251,7 +251,8 @@ func (f *Incus) serve(w http.ResponseWriter, r *http.Request) {
 	case path == "/1.0/projects":
 		f.sync(w, f.Projects, "")
 	case path == "/1.0/cluster/members":
-		f.sync(w, []api.ClusterMember{{ServerName: "server1", Status: "Online"}}, "")
+		f.sync(w, []api.ClusterMember{{ServerName: "server1", Status: "Online",
+			ClusterMemberPut: api.ClusterMemberPut{Config: api.ConfigMap{"scheduler.instance": "all", "user.backup_token": "t0ken"}}}}, "")
 	case path == "/1.0/operations":
 		ops := map[string][]api.Operation{"running": {}}
 		for _, o := range f.Operations {
@@ -270,7 +271,7 @@ func (f *Incus) serverInfo() api.Server {
 		ServerUntrusted: api.ServerUntrusted{
 			APIVersion: "1.0", Auth: f.Auth,
 			APIExtensions: allExtensions,
-			ServerPut:     api.ServerPut{Config: api.ConfigMap{"core.https_address": "10.123.45.1:8443", "loki.auth.password": "pw"}},
+			ServerPut:     api.ServerPut{Config: api.ConfigMap{"core.https_address": "10.123.45.1:8443", "loki.auth.password": "pw", "network.ovn.client_key": "-----BEGIN PRIVATE KEY-----"}},
 		},
 		Environment: api.ServerEnvironment{
 			ServerName: "server1", ServerVersion: "6.0.4", ServerClustered: f.Clustered,

@@ -98,7 +98,7 @@ func TestServerHidesSecretConfig(t *testing.T) {
 		t.Fatalf("unexpected server info: %v", out)
 	}
 	cfg := out["config"].(map[string]any)
-	if cfg["loki.auth.password"] != "<hidden>" || cfg["core.https_address"] != "10.123.45.1:8443" {
+	if cfg["loki.auth.password"] != "<hidden>" || cfg["network.ovn.client_key"] != "<hidden>" || cfg["core.https_address"] != "10.123.45.1:8443" {
 		t.Fatalf("config masking wrong: %v", cfg)
 	}
 }
@@ -178,7 +178,9 @@ func TestOtherReads(t *testing.T) {
 	}
 	f.Clustered = true
 	cs2 := session(t, f, nil)
-	if out := call(t, cs2, "incus_cluster", nil, false); out["clustered"] != true {
+	out := call(t, cs2, "incus_cluster", nil, false)
+	member := out["members"].([]any)[0].(map[string]any)["config"].(map[string]any)
+	if out["clustered"] != true || member["user.backup_token"] != "<hidden>" || member["scheduler.instance"] != "all" {
 		t.Fatalf("cluster: %v", out)
 	}
 	for _, name := range []string{"incus_images", "incus_projects", "incus_operations", "incus_warnings"} {

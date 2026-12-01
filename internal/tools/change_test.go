@@ -324,6 +324,21 @@ func TestWriteIsVerified(t *testing.T) {
 	}
 }
 
+func TestDeleteStopsWhenSnapshotsChanged(t *testing.T) {
+	f := fake.New(t)
+	cs, _ := changeSession(t, f, true, true, false)
+	p := planOps(t, cs, map[string]any{"op": "instance-delete", "name": "web", "force": true})
+	web := f.Instances["default/web"]
+	web.Snapshots = append(web.Snapshots, api.InstanceSnapshot{Name: "taken-after-plan"})
+	out := apply(t, cs, p)
+	if out["ok"] != false || !strings.Contains(out["failed"].(map[string]any)["error"].(string), "the plan counted 1") {
+		t.Fatalf("delete after a new snapshot: %v", out)
+	}
+	if f.Instances["default/web"] == nil {
+		t.Fatal("web was deleted")
+	}
+}
+
 func TestSnapshots(t *testing.T) {
 	f := fake.New(t)
 	cs, _ := changeSession(t, f, true, true, false)

@@ -51,6 +51,15 @@ func TestAPIStepKindsAndETag(t *testing.T) {
 	if e := planErr(t, cs, map[string]any{"op": "api", "method": "PUT", "path": "/1.0/instances/web", "body": map[string]any{"restore": "before-upgrade"}}); !strings.Contains(e, "INCUS_MCP_DELETE") {
 		t.Fatalf("raw restore: %s", e)
 	}
+	if e := planErr(t, cs, map[string]any{"op": "api", "method": "POST", "path": "/1.0/instances/web/rebuild", "body": map[string]any{"source": map[string]any{"type": "none"}}}); !strings.Contains(e, "INCUS_MCP_DELETE") {
+		t.Fatalf("raw rebuild: %s", e)
+	}
+	if e := planErr(t, cs, map[string]any{"op": "api", "method": "POST", "path": "/1.0/storage-pools/default/volumes/custom/data/files?path=/x"}); !strings.Contains(e, "INCUS_MCP_EXEC") {
+		t.Fatalf("raw volume file write: %s", e)
+	}
+	if e := planErr(t, cs, map[string]any{"op": "api", "method": "POST", "path": "/1.0/instances/web/metadata/templates?path=hosts.tpl"}); !strings.Contains(e, "INCUS_MCP_EXEC") {
+		t.Fatalf("raw template upload: %s", e)
+	}
 	if e := planErr(t, cs, map[string]any{"op": "api", "method": "GET", "path": "/1.0/instances"}); !strings.Contains(e, "incus_get") {
 		t.Fatalf("raw GET: %s", e)
 	}
