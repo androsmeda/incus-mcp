@@ -72,9 +72,9 @@ func Match(method, rawPath string) (string, error) {
 		}
 	}
 	if pathKnown {
-		return "", fmt.Errorf("Incus has no %s on %s (spec of Incus %s)", method, p, Version())
+		return "", fmt.Errorf("no %s on %s in the REST spec of Incus %s", method, p, Version())
 	}
-	return "", fmt.Errorf("Incus has no route %s (spec of Incus %s); check the path against https://linuxcontainers.org/incus/docs/main/rest-api-spec/", p, Version())
+	return "", fmt.Errorf("no route %s in the REST spec of Incus %s; check the path against https://linuxcontainers.org/incus/docs/main/rest-api-spec/", p, Version())
 }
 
 func segsMatch(tmpl, segs []string) bool {
