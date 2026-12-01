@@ -58,8 +58,7 @@ func (f *Incus) serveWrite(w http.ResponseWriter, r *http.Request) bool {
 		return false
 	}
 
-	switch {
-	case len(parts) == 1 && r.Method == http.MethodPost:
+	if len(parts) == 1 && r.Method == http.MethodPost {
 		var req api.InstancesPost
 		if !decode(w, r, &req) {
 			return true
@@ -104,7 +103,7 @@ func (f *Incus) serveWrite(w http.ResponseWriter, r *http.Request) bool {
 
 	switch {
 	case len(parts) == 2 && r.Method == http.MethodPut:
-		if m := r.Header.Get("If-Match"); m != "" && m != ETag(inst.Instance.Writable()) {
+		if m := r.Header.Get("If-Match"); m != "" && m != ETag(inst.Writable()) {
 			f.fail(w, http.StatusPreconditionFailed, "ETag doesn't match")
 			return true
 		}

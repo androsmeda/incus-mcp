@@ -1,0 +1,25 @@
+version: "2"
+
+linters:
+  # standard: errcheck, govet, ineffassign, staticcheck, unused
+  default: standard
+  enable:
+    - bodyclose
+    - errorlint
+    - gocritic
+    - gosec
+    - revive
+  exclusions:
+    presets:
+      - std-error-handling
+    rules:
+      # Tests may ignore errors from cleanup and build throwaway files and requests freely.
+      - path: _test\.go
+        linters:
+          - errcheck
+          - gosec
+          - bodyclose
+
+formatters:
+  enable:
+    - gofmt

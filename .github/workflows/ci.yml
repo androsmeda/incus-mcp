@@ -1,5 +1,6 @@
-# Tests on every push and pull request. On main, after the tests pass, the image
-# ghcr.io/<owner>/incus-mcp:<commit sha> is built and pushed. Actions are pinned by commit SHA.
+# gofmt, vet, golangci-lint, govulncheck and the race tests on every push and pull request. On
+# main, after they pass, the image ghcr.io/<owner>/incus-mcp:<commit sha> is built and pushed.
+# Tagged releases are release.yml. Actions are pinned by commit SHA.
 name: CI
 
 on:
@@ -21,6 +22,11 @@ jobs:
       - name: gofmt
         run: test -z "$(gofmt -l .)" || { gofmt -l .; exit 1; }
       - run: go vet ./...
+      - uses: golangci/golangci-lint-action@ba0d7d2ec06a0ea1cb5fa41b2e4a3ab91d21278a  # v9.3.0
+        with:
+          version: v2.15.0
+      - name: govulncheck
+        run: go run golang.org/x/vuln/cmd/govulncheck@v1.10.0 ./...
       - run: go test -race -count=1 ./...
 
   image:
