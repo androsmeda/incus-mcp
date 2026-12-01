@@ -1,0 +1,11 @@
+# What this repo provides to the rest of the stack. Only ids and names here: no addresses, no secrets.
+repo = "incus-mcp"
+reviewed = 2026-12-01
+public = true
+
+[[provides]]
+id = "incus-mcp.server"
+rev = 1
+what = "An MCP server for Incus: reads always on, changes behind a switch; runs over stdio or over HTTP behind a gateway"
+doc = "README.md"
+live = "the image tag of the running container"
