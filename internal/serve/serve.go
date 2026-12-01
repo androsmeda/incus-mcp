@@ -31,6 +31,7 @@ func HTTP(ctx context.Context, s *mcp.Server, c *config.Config, log *slog.Logger
 		Addr:              c.HTTPAddr,
 		Handler:           Handler(s, c),
 		ReadHeaderTimeout: 10 * time.Second,
+		IdleTimeout:       2 * time.Minute,
 	}
 	go func() {
 		<-ctx.Done()
@@ -45,10 +46,14 @@ func HTTP(ctx context.Context, s *mcp.Server, c *config.Config, log *slog.Logger
 	return nil
 }
 
+// maxBody caps a request body. The largest legitimate request is an incus_plan with 20 ops, far
+// below this; anything bigger gets 413 from the SDK.
+const maxBody = 1 << 20
+
 // Handler is the HTTP handler: the checks, then the SDK's stateless streamable handler.
 func Handler(s *mcp.Server, c *config.Config) http.Handler {
 	mcpHandler := mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server { return s },
-		&mcp.StreamableHTTPOptions{Stateless: true, JSONResponse: true})
+		&mcp.StreamableHTTPOptions{Stateless: true, JSONResponse: true, MaxRequestBodyBytes: maxBody})
 	token := []byte(c.HTTPToken)
 	hosts := map[string]bool{}
 	for _, h := range c.AllowedHosts {
