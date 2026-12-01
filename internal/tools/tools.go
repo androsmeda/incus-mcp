@@ -65,7 +65,7 @@ func (d *Deps) project(p string) incus.InstanceServer {
 
 // secretKey matches config keys whose values are credentials. Their values are replaced in every
 // answer; the key stays, so a model can still see that it is set.
-var secretKey = regexp.MustCompile(`(?i)(password|passwd|secret|token|private[._-]?key|api[._-]?key)`)
+var secretKey = regexp.MustCompile(`(?i)(password|passwd|secret|token|private[._-]?key|client[._-]?key|api[._-]?key)`)
 
 const hidden = "<hidden>"
 

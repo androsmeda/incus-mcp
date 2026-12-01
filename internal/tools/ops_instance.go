@@ -395,6 +395,14 @@ func buildDelete(d *Deps, in opIn) (*step, error) {
 		Target: in.Name, Kind: kindDelete, Summary: summary,
 		Warning: "an instance and its snapshots cannot be brought back; a backup or export is the only way back",
 		run: func(ctx context.Context) (map[string]any, error) {
+			// Incus takes no ETag on a delete, so check that the plan's snapshot count still holds.
+			now, err := srv.GetInstanceSnapshots(in.Name)
+			if err != nil {
+				return nil, fail("list snapshots of "+in.Name, err)
+			}
+			if len(now) != len(snaps) {
+				return nil, fmt.Errorf("%s has %d snapshot(s) now, the plan counted %d; nothing was deleted. Make a new plan", in.Name, len(now), len(snaps))
+			}
 			if running {
 				op, err := srv.UpdateInstanceState(in.Name, api.InstanceStatePut{Action: "stop", Force: true, Timeout: -1}, "")
 				if err == nil {
@@ -452,19 +460,21 @@ func buildSnapshotCreate(d *Deps, in opIn) (*step, error) {
 	if in.Stateful && inst.Status != "Running" {
 		return nil, fmt.Errorf("a stateful snapshot needs a running instance; %s is %s", in.Name, inst.Status)
 	}
-	req := api.InstanceSnapshotsPost{Name: name, Stateful: in.Stateful}
+	var dur time.Duration
 	if in.Expires != "" {
-		dur, err := time.ParseDuration(in.Expires)
-		if err != nil || dur <= 0 {
+		if dur, err = time.ParseDuration(in.Expires); err != nil || dur <= 0 {
 			return nil, fmt.Errorf("expires must be a positive duration like 72h, got %q", in.Expires)
 		}
-		t := time.Now().Add(dur).UTC()
-		req.ExpiresAt = &t
 	}
 	return &step{
 		Target: in.Name + "/" + name, Kind: kindCreate,
 		Summary: fmt.Sprintf("snapshot %s as %s", in.Name, name),
 		run: func(ctx context.Context) (map[string]any, error) {
+			req := api.InstanceSnapshotsPost{Name: name, Stateful: in.Stateful}
+			if dur > 0 { // counted from the apply, not the plan
+				t := time.Now().Add(dur).UTC()
+				req.ExpiresAt = &t
+			}
 			op, err := srv.CreateInstanceSnapshot(in.Name, req)
 			if err == nil {
 				err = wait(ctx, op, 15*time.Minute)
