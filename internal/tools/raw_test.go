@@ -4,6 +4,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/lxc/incus/v7/shared/api"
+
 	"github.com/androsmeda/incus-mcp/internal/fake"
 )
 
@@ -73,7 +75,11 @@ func TestProfileSteps(t *testing.T) {
 	f := fake.New(t)
 	cs, _ := changeSession(t, f, true, true, false)
 
-	if e := planErr(t, cs, map[string]any{"op": "profile-delete", "name": "default"}); !strings.Contains(e, "used by") {
+	if e := planErr(t, cs, map[string]any{"op": "profile-delete", "name": "default"}); !strings.Contains(e, "default profile cannot be deleted") {
+		t.Fatalf("delete the default profile: %s", e)
+	}
+	f.Profiles["web"] = &api.Profile{Name: "web", UsedBy: []string{"/1.0/instances/web"}}
+	if e := planErr(t, cs, map[string]any{"op": "profile-delete", "name": "web"}); !strings.Contains(e, "used by") {
 		t.Fatalf("delete a used profile: %s", e)
 	}
 	if e := planErr(t, cs, map[string]any{"op": "profile-create", "name": "default"}); !strings.Contains(e, "already exists") {

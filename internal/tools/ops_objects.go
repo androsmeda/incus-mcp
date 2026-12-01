@@ -40,10 +40,13 @@ func init() {
 		"project": "a project (config such as features.* and limits.*, description)",
 	}
 	for _, o := range objects {
-		o := o
-		addOp(o.kind+"-create", "create "+docs[o.kind]+".", func(d *Deps, in opIn) (*step, error) { return o.create(d, in) })
-		addOp(o.kind+"-update", "change "+docs[o.kind]+": config to set, unset to remove"+map[bool]string{true: ", devices to add or replace, remove_devices", false: ""}[o.devices]+", description.", func(d *Deps, in opIn) (*step, error) { return o.update(d, in) })
-		addOp(o.kind+"-delete", "delete "+docs[o.kind]+". Refused while anything uses it.", func(d *Deps, in opIn) (*step, error) { return o.delete(d, in) })
+		fields := "config to set, unset to remove"
+		if o.devices {
+			fields += ", devices to add or replace, remove_devices"
+		}
+		addOp(o.kind+"-create", "create "+docs[o.kind]+".", o.create)
+		addOp(o.kind+"-update", "change "+docs[o.kind]+": "+fields+", description.", o.update)
+		addOp(o.kind+"-delete", "delete "+docs[o.kind]+". Refused while anything uses it.", o.delete)
 	}
 }
 
@@ -232,11 +235,11 @@ func (o object) delete(d *Deps, in opIn) (*step, error) {
 	if !found {
 		return nil, fmt.Errorf("%s %q does not exist", o.kind, in.Name)
 	}
+	if (o.kind == "profile" || o.kind == "project") && in.Name == "default" {
+		return nil, fmt.Errorf("the default %s cannot be deleted", o.kind)
+	}
 	if users, ok := cur["used_by"].([]any); ok && len(users) > 0 {
 		return nil, fmt.Errorf("%s %q is used by %v; detach or delete those first", o.kind, in.Name, users)
-	}
-	if o.kind == "profile" && in.Name == "default" || o.kind == "project" && in.Name == "default" {
-		return nil, fmt.Errorf("the default %s cannot be deleted", o.kind)
 	}
 	path, err := withProject(item, in.Project, d.Cfg.Project)
 	if err != nil {

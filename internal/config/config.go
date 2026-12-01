@@ -8,6 +8,7 @@ package config
 
 import (
 	"fmt"
+	"net"
 	"os"
 	"path/filepath"
 	"strings"
@@ -107,8 +108,11 @@ func FromEnv(getenv func(string) string) (*Config, error) {
 		if err := checkToken(c.HTTPToken); err != nil {
 			return nil, err
 		}
+		_, port, err := net.SplitHostPort(c.HTTPAddr)
+		if err != nil || port == "" {
+			return nil, fmt.Errorf("INCUS_MCP_HTTP_ADDR must be host:port, got %q", c.HTTPAddr)
+		}
 		if len(c.AllowedHosts) == 0 {
-			_, port, _ := strings.Cut(c.HTTPAddr, ":")
 			c.AllowedHosts = []string{"127.0.0.1:" + port, "localhost:" + port}
 		}
 	}

@@ -64,11 +64,13 @@ type builder func(d *Deps, in opIn) (*step, error)
 
 var builders = map[string]builder{}
 
-// opDocs describes each op for the tool description, in this order.
-var opDocs []string
+// opNames and opDocs list the ops in registration order, for the input schema and the tool
+// description.
+var opNames, opDocs []string
 
 func addOp(name, doc string, b builder) {
 	builders[name] = b
+	opNames = append(opNames, name)
 	opDocs = append(opDocs, "- "+name+": "+doc)
 }
 
@@ -84,10 +86,9 @@ func registerChanges(s *mcp.Server, d *Deps) {
 	if err != nil {
 		panic(err)
 	}
-	ops := make([]any, 0, len(builders))
-	for _, doc := range opDocs {
-		name, _, _ := strings.Cut(strings.TrimPrefix(doc, "- "), ":")
-		ops = append(ops, name)
+	ops := make([]any, len(opNames))
+	for i, name := range opNames {
+		ops[i] = name
 	}
 	in.Properties["ops"].Items.Properties["op"].Enum = ops
 	in.Properties["ops"].MaxItems = ptr(maxSteps)
@@ -179,7 +180,7 @@ func (d *Deps) apply(ctx context.Context, in applyIn) (any, error) {
 	results := make([]map[string]any, 0, len(pl.Steps))
 	for i, st := range pl.Steps {
 		if err := d.allowed(st.Kind); err != nil { // the switches may not change, but check again
-			return d.stopped(pl, results, i, err), nil
+			return stopped(pl, results, i, err), nil
 		}
 		out, err := st.run(ctx)
 		entry := map[string]any{"plan_id": pl.ID, "step": i + 1, "op": st.Op, "project": st.Project, "target": st.Target, "kind": st.Kind}
@@ -188,21 +189,26 @@ func (d *Deps) apply(ctx context.Context, in applyIn) (any, error) {
 		} else {
 			entry["result"] = out
 		}
-		if aerr := d.Audit.Write("apply", entry); aerr != nil {
-			return d.stopped(pl, append(results, entry), i+1, fmt.Errorf("audit log failed, stopping: %w", aerr)), nil
-		}
+		aerr := d.Audit.Write("apply", entry)
 		if err != nil {
-			return d.stopped(pl, results, i, err), nil
+			if aerr != nil {
+				err = fmt.Errorf("%w (the audit log could not record this either: %v)", err, aerr)
+			}
+			return stopped(pl, results, i, err), nil
 		}
 		results = append(results, map[string]any{"step": i + 1, "op": st.Op, "target": st.Target, "ok": true, "result": out})
+		if aerr != nil {
+			return stopped(pl, results, i, fmt.Errorf("the step ran, but the audit log could not record it, so the apply stopped: %w", aerr)), nil
+		}
 	}
 	return map[string]any{"plan_id": pl.ID, "ok": true, "steps": results}, nil
 }
 
-// stopped reports an apply that ended at step index failed (0-based) with err.
-func (d *Deps) stopped(pl *plan, done []map[string]any, failed int, err error) map[string]any {
+// stopped reports an apply that stopped at step index failed (0-based) with err. The steps after
+// it did not run.
+func stopped(pl *plan, done []map[string]any, failed int, err error) map[string]any {
 	notRun := []string{}
-	for _, st := range pl.Steps[min(failed+1, len(pl.Steps)):] {
+	for _, st := range pl.Steps[failed+1:] {
 		notRun = append(notRun, st.Op+" "+st.Target)
 	}
 	return map[string]any{
@@ -223,11 +229,12 @@ func staleHint(err error) string {
 	return msg
 }
 
-// wait waits for an Incus operation, bounded by ctx.
+// waiter is an Incus operation that can be waited on.
 type waiter interface {
 	WaitContext(ctx context.Context) error
 }
 
+// wait waits for an Incus operation for at most limit, and less if ctx ends first.
 func wait(ctx context.Context, op waiter, limit time.Duration) error {
 	ctx, cancel := context.WithTimeout(ctx, limit)
 	defer cancel()
@@ -243,7 +250,8 @@ func validName(what, n string) error {
 	return nil
 }
 
-// masked returns a copy of a config diff with secret values hidden, for plans and the audit log.
+// maskedDiff returns the keys that differ between two configs, with secret values hidden, for
+// plans and the audit log.
 func maskedDiff(before, after map[string]string) map[string]any {
 	diff := map[string]any{}
 	keys := map[string]bool{}

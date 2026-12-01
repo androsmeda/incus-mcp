@@ -24,7 +24,9 @@ const planTTL = 15 * time.Minute
 // maxSteps keeps plans reviewable.
 const maxSteps = 20
 
-// step is one checked, priced action. run does it; verify (optional) reads back what run wrote.
+// step is one checked action, ready to run. The exported fields are what a plan shows and the
+// audit log records; run does the work and, where Incus could silently drop a value, reads back
+// what it wrote.
 type step struct {
 	Op      string         `json:"op"`
 	Project string         `json:"project"`

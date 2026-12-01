@@ -47,6 +47,24 @@ func TestHTTPNeedsGoodToken(t *testing.T) {
 	}
 }
 
+func TestHTTPAddr(t *testing.T) {
+	base := map[string]string{"INCUS_MCP_TRANSPORT": "http", "INCUS_MCP_STATE_DIR": "/tmp/x", "INCUS_MCP_HTTP_TOKEN": goodToken}
+	base["INCUS_MCP_HTTP_ADDR"] = "[::1]:9000"
+	c, err := config.FromEnv(env(base))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Join(c.AllowedHosts, ",") != "127.0.0.1:9000,localhost:9000" {
+		t.Fatalf("default hosts for an IPv6 address: %v", c.AllowedHosts)
+	}
+	for _, addr := range []string{"8000", "localhost", "localhost:"} {
+		base["INCUS_MCP_HTTP_ADDR"] = addr
+		if _, err := config.FromEnv(env(base)); err == nil {
+			t.Errorf("address %q accepted", addr)
+		}
+	}
+}
+
 func TestRejectsBadValues(t *testing.T) {
 	bad := []map[string]string{
 		{"INCUS_MCP_TOOLS": "write"},
