@@ -212,7 +212,7 @@ func (o object) update(d *Deps, in opIn) (*step, error) {
 				}
 			}
 			if len(lost) > 0 {
-				return nil, fmt.Errorf("Incus accepted the write but did not keep config %s", strings.Join(lost, ", "))
+				return nil, fmt.Errorf("the write was accepted, but Incus did not keep config %s", strings.Join(lost, ", "))
 			}
 			return out, nil
 		},

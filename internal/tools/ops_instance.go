@@ -266,7 +266,7 @@ func checkKept(inst *api.Instance, set map[string]string, unset []string, device
 	}
 	if len(lost) > 0 {
 		sort.Strings(lost)
-		return fmt.Errorf("Incus accepted the write but did not keep: %s. Check the key names against the Incus documentation", strings.Join(lost, ", "))
+		return fmt.Errorf("the write was accepted, but Incus did not keep: %s. Check the key names against the Incus documentation", strings.Join(lost, ", "))
 	}
 	return nil
 }
