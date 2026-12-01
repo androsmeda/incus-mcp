@@ -57,3 +57,19 @@ func TestHTTPChecks(t *testing.T) {
 		})
 	}
 }
+
+func TestHTTPBodyLimit(t *testing.T) {
+	s := mcp.NewServer(&mcp.Implementation{Name: "incus-mcp", Version: "test"}, nil)
+	h := serve.Handler(s, &config.Config{HTTPToken: token, AllowedHosts: []string{"incus-mcp:8000"}})
+	big := `{"jsonrpc":"2.0","id":1,"method":"ping","params":{"pad":"` + strings.Repeat("x", 1<<20) + `"}}`
+	r := httptest.NewRequest(http.MethodPost, "/mcp", strings.NewReader(big))
+	r.Host = "incus-mcp:8000"
+	r.Header.Set("Content-Type", "application/json")
+	r.Header.Set("Accept", "application/json, text/event-stream")
+	r.Header.Set("Authorization", "Bearer "+token)
+	w := httptest.NewRecorder()
+	h.ServeHTTP(w, r)
+	if w.Code != http.StatusRequestEntityTooLarge {
+		t.Fatalf("status %d, want 413: %.200s", w.Code, w.Body.String())
+	}
+}
