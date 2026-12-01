@@ -175,6 +175,56 @@ func TestStaleObjectStopsApply(t *testing.T) {
 	}
 }
 
+func TestAuditFailureStopsApply(t *testing.T) {
+	f := fake.New(t)
+	cs, auditPath := changeSession(t, f, true, false, false)
+	p := planOps(t, cs,
+		map[string]any{"op": "instance-update", "name": "web", "config": map[string]any{"limits.cpu": "4"}},
+		map[string]any{"op": "instance-update", "name": "db", "config": map[string]any{"limits.cpu": "1"}},
+	)
+	// A directory where the log file was makes every later audit write fail.
+	if err := os.Remove(auditPath); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(auditPath, 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	out := apply(t, cs, p)
+	if out["ok"] != false {
+		t.Fatalf("want a stopped apply: %v", out)
+	}
+	failed := out["failed"].(map[string]any)
+	if failed["step"].(float64) != 1 || !strings.Contains(failed["error"].(string), "audit log") {
+		t.Fatalf("failed: %v", failed)
+	}
+	if done := out["steps"].([]any); len(done) != 1 {
+		t.Fatalf("step 1 ran and should be listed as done: %v", done)
+	}
+	if nr := out["not_run"].([]any); len(nr) != 1 || nr[0] != "instance-update db" {
+		t.Fatalf("not_run: %v", nr)
+	}
+	if f.Instances["default/db"].Config["limits.cpu"] == "1" {
+		t.Fatal("step 2 ran without an audit log")
+	}
+
+	// The same failure on the last step used to index past the end of the plan.
+	if err := os.Remove(auditPath); err != nil {
+		t.Fatal(err)
+	}
+	p = planOps(t, cs, map[string]any{"op": "instance-update", "name": "db", "config": map[string]any{"limits.cpu": "2"}})
+	if err := os.Remove(auditPath); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(auditPath, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	out = apply(t, cs, p)
+	if out["ok"] != false || len(out["not_run"].([]any)) != 0 {
+		t.Fatalf("last step: %v", out)
+	}
+}
+
 func TestSwitchesAreEnforcedAtPlanTime(t *testing.T) {
 	f := fake.New(t)
 	cs, _ := changeSession(t, f, false, false, false)

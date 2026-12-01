@@ -291,28 +291,26 @@ func (d *Deps) instanceLog(_ context.Context, in logIn) (any, error) {
 	if strings.ContainsAny(in.File, `/\`) || strings.HasPrefix(in.File, ".") {
 		return nil, fmt.Errorf("file must be a plain file name from the list, got %q", in.File)
 	}
-	max := in.MaxBytes
-	if max <= 0 {
-		max = 20000
+	limit := in.MaxBytes
+	if limit <= 0 {
+		limit = 20000
 	}
-	if max > 200000 {
-		max = 200000
-	}
+	limit = min(limit, 200000)
 	r, err := srv.GetInstanceLogfile(in.Name, in.File)
 	if err != nil {
 		return nil, fail("read "+in.File+" of "+in.Name, err)
 	}
 	defer r.Close()
-	text, total, err := tail(r, max)
+	text, total, err := tail(r, limit)
 	if err != nil {
 		return nil, fail("read "+in.File, err)
 	}
 	return map[string]any{"file": in.File, "size_bytes": total, "truncated": total > int64(len(text)), "text": text}, nil
 }
 
-// tail reads r to the end and keeps the last max bytes.
-func tail(r io.Reader, max int) (string, int64, error) {
-	buf := make([]byte, 0, max)
+// tail reads r to the end and keeps the last limit bytes.
+func tail(r io.Reader, limit int) (string, int64, error) {
+	buf := make([]byte, 0, limit)
 	chunk := make([]byte, 32*1024)
 	var total int64
 	for {
@@ -320,8 +318,8 @@ func tail(r io.Reader, max int) (string, int64, error) {
 		if n > 0 {
 			total += int64(n)
 			buf = append(buf, chunk[:n]...)
-			if len(buf) > max {
-				buf = buf[len(buf)-max:]
+			if len(buf) > limit {
+				buf = buf[len(buf)-limit:]
 			}
 		}
 		if err == io.EOF {
