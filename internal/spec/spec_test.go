@@ -11,6 +11,7 @@ func TestMatch(t *testing.T) {
 		"GET /1.0/instances?recursion=1": "/1.0/instances",
 		"PUT /1.0/instances/web":         "/1.0/instances/{name}",
 		"put /1.0/instances/web/state":   "/1.0/instances/{name}/state",
+
 		"DELETE /1.0/storage-pools/default/volumes/custom/data": "/1.0/storage-pools/{poolName}/volumes/{type}/{volumeName}",
 	}
 	for in, want := range ok {
