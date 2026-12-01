@@ -113,7 +113,7 @@ func FromEnv(getenv func(string) string) (*Config, error) {
 			return nil, fmt.Errorf("INCUS_MCP_HTTP_ADDR must be host:port, got %q", c.HTTPAddr)
 		}
 		if len(c.AllowedHosts) == 0 {
-			c.AllowedHosts = []string{"127.0.0.1:" + port, "localhost:" + port}
+			c.AllowedHosts = []string{"127.0.0.1:" + port, "localhost:" + port, "[::1]:" + port}
 		}
 	}
 	return c, nil

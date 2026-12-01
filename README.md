@@ -95,7 +95,7 @@ At start it checks that Incus trusts it. Incus answers untrusted clients too, so
 | `INCUS_MCP_TRANSPORT` | `stdio` | `stdio` or `http` |
 | `INCUS_MCP_HTTP_ADDR` | `127.0.0.1:8000` | HTTP listen address |
 | `INCUS_MCP_HTTP_TOKEN` | | Required for HTTP: at least 32 printable characters |
-| `INCUS_MCP_HTTP_ALLOWED_HOSTS` | `127.0.0.1:<port>,localhost:<port>` | Host headers to accept, comma separated |
+| `INCUS_MCP_HTTP_ALLOWED_HOSTS` | `127.0.0.1:<port>,localhost:<port>,[::1]:<port>` | Host headers to accept, comma separated |
 
 ## Claude Code
 

@@ -37,7 +37,7 @@ func TestHTTPNeedsGoodToken(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if strings.Join(c.AllowedHosts, ",") != "127.0.0.1:8000,localhost:8000" {
+	if strings.Join(c.AllowedHosts, ",") != "127.0.0.1:8000,localhost:8000,[::1]:8000" {
 		t.Fatalf("default hosts: %v", c.AllowedHosts)
 	}
 	base["INCUS_MCP_HTTP_ALLOWED_HOSTS"] = " Incus-MCP:8000 , other:1 "
@@ -54,7 +54,7 @@ func TestHTTPAddr(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if strings.Join(c.AllowedHosts, ",") != "127.0.0.1:9000,localhost:9000" {
+	if strings.Join(c.AllowedHosts, ",") != "127.0.0.1:9000,localhost:9000,[::1]:9000" {
 		t.Fatalf("default hosts for an IPv6 address: %v", c.AllowedHosts)
 	}
 	for _, addr := range []string{"8000", "localhost", "localhost:"} {
