@@ -1,0 +1,12 @@
+# Image for tagged releases, built by GoReleaser (.goreleaser.yaml) from the binaries it has already
+# built for each platform. Same runtime as Dockerfile: distroless, non-root, HTTP mode on.
+FROM gcr.io/distroless/static-debian13:nonroot@sha256:8ce6dd87e9823c5b48dcfb2c8604714ccb351ce59607327bcc4957448da279b5
+ARG TARGETPLATFORM
+COPY $TARGETPLATFORM/incus-mcp /usr/local/bin/incus-mcp
+ENV INCUS_MCP_TRANSPORT=http \
+    INCUS_MCP_HTTP_ADDR=0.0.0.0:8000 \
+    INCUS_MCP_STATE_DIR=/state
+VOLUME /state
+EXPOSE 8000
+USER 65532:65532
+ENTRYPOINT ["/usr/local/bin/incus-mcp"]
