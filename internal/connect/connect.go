@@ -84,7 +84,7 @@ func open(c *config.Config) (incus.InstanceServer, string, error) {
 }
 
 func readFile(path, name string) (string, error) {
-	b, err := os.ReadFile(path)
+	b, err := os.ReadFile(path) //nolint:gosec // G304: the operator names these certificate files in the environment
 	if err != nil {
 		return "", fmt.Errorf("%s: %w", name, err)
 	}

@@ -99,7 +99,7 @@ func registerChanges(s *mcp.Server, d *Deps) {
 		Description: planDesc + strings.Join(opDocs, "\n"),
 		InputSchema: in,
 		Annotations: &mcp.ToolAnnotations{Title: "Plan changes", ReadOnlyHint: true, OpenWorldHint: ptr(false)},
-	}, func(ctx context.Context, _ *mcp.CallToolRequest, in planIn) (*mcp.CallToolResult, any, error) {
+	}, func(_ context.Context, _ *mcp.CallToolRequest, in planIn) (*mcp.CallToolResult, any, error) {
 		out, err := d.plan(in)
 		return nil, out, err
 	})
@@ -192,7 +192,7 @@ func (d *Deps) apply(ctx context.Context, in applyIn) (any, error) {
 		aerr := d.Audit.Write("apply", entry)
 		if err != nil {
 			if aerr != nil {
-				err = fmt.Errorf("%w (the audit log could not record this either: %v)", err, aerr)
+				err = fmt.Errorf("%w (the audit log could not record this either: %w)", err, aerr)
 			}
 			return stopped(pl, results, i, err), nil
 		}

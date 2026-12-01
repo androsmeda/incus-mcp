@@ -35,7 +35,8 @@ func HTTP(ctx context.Context, s *mcp.Server, c *config.Config, log *slog.Logger
 	}
 	go func() {
 		<-ctx.Done()
-		shutdown, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		// ctx is already done here; WithoutCancel keeps its values but gives Shutdown its own 10 s.
+		shutdown, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
 		defer cancel()
 		_ = srv.Shutdown(shutdown)
 	}()

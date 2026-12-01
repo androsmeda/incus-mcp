@@ -179,7 +179,7 @@ func (o object) update(d *Deps, in opIn) (*step, error) {
 			}
 			delete(devs, name)
 		}
-		if !jsonEqual(cur["devices"], devs) && !(cur["devices"] == nil && len(devs) == 0) {
+		if !jsonEqual(cur["devices"], devs) && (cur["devices"] != nil || len(devs) > 0) {
 			changes["devices"] = map[string]any{"from": maskAny(cur["devices"]), "to": maskAny(toAny(devs))}
 		}
 		put["devices"] = devs

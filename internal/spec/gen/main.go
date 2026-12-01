@@ -18,7 +18,7 @@ func main() {
 		fmt.Fprintln(os.Stderr, "usage: gen <rest-api.yaml> <incus version>")
 		os.Exit(2)
 	}
-	b, err := os.ReadFile(os.Args[1])
+	b, err := os.ReadFile(os.Args[1]) //nolint:gosec // G703: a dev tool reading the file its user names
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)

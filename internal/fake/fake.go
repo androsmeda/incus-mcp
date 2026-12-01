@@ -173,7 +173,7 @@ func (f *Incus) serve(w http.ResponseWriter, r *http.Request) {
 			f.fail(w, http.StatusNotFound, "Instance not found")
 			return
 		}
-		f.sync(w, i, ETag(i.Instance.Writable()))
+		f.sync(w, i, ETag(i.Writable()))
 	case len(parts) == 3 && parts[0] == "instances" && parts[2] == "logs" && r.Method == http.MethodGet:
 		files := []string{}
 		for name := range f.Logs[parts[1]] {
