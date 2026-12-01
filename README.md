@@ -55,6 +55,10 @@ Every plan and every applied step is appended to `audit.jsonl` in the state dire
 
 `incus_get` and the `api` op accept only a method and path that exist in the Incus REST spec bundled with the build. A mistyped path is refused here and never reaches the server.
 
+## Text from inside instances
+
+Some answers carry text that whoever controls an instance can write: `incus_instance_log`, the output of `exec`, and what `incus_get` reads from inside an instance, such as files and exec logs. The model reads it like any other tool result, so a guest can plant instructions in it. Such text cannot change anything on its own, because every write still needs a plan, its expect text and an apply. Keep a person in front of `incus_apply` (Claude Code asks before each call unless you allow the tool), and when a model works with instances you don't trust, run the server without `INCUS_MCP_EXEC`.
+
 ## Install
 
 ```sh
