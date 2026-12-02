@@ -90,10 +90,12 @@ func buildCreate(d *Deps, in opIn) (*step, error) {
 	} else if !notFound(err) {
 		return nil, fail("check instance "+in.Name, err)
 	}
-	for _, p := range in.Profiles {
-		if _, _, err := srv.GetProfile(p); err != nil {
-			return nil, fmt.Errorf("profile %q: %w", p, fail("get profile", err))
-		}
+	host, err := profileAccess(srv, in.Profiles, nil)
+	if err != nil {
+		return nil, err
+	}
+	if h := hostAccess(in.Config, in.Devices); h != "" {
+		host = h
 	}
 	req := api.InstancesPost{Name: in.Name, Type: t, Source: src, InstancePut: api.InstancePut{
 		Config: in.Config, Devices: in.Devices, Profiles: in.Profiles,
@@ -106,7 +108,7 @@ func buildCreate(d *Deps, in opIn) (*step, error) {
 		summary += ", then start it"
 	}
 	return &step{
-		Target: in.Name, Kind: kindCreate, Summary: summary,
+		Target: in.Name, Kind: kindCreate, Summary: summary, Host: host,
 		Changes: map[string]any{"config": maskedDiff(nil, in.Config), "devices": maskDevices(in.Devices), "profiles": in.Profiles},
 		run: func(ctx context.Context) (map[string]any, error) {
 			op, err := srv.CreateInstance(req)
@@ -175,11 +177,14 @@ func buildUpdate(d *Deps, in opIn) (*step, error) {
 		}
 		delete(put.Devices, name)
 	}
+	host := hostAccess(in.Config, in.Devices)
 	if in.Profiles != nil {
-		for _, p := range in.Profiles {
-			if _, _, err := srv.GetProfile(p); err != nil {
-				return nil, fmt.Errorf("profile %q: %w", p, fail("get profile", err))
-			}
+		h, err := profileAccess(srv, in.Profiles, before.Profiles)
+		if err != nil {
+			return nil, err
+		}
+		if host == "" {
+			host = h
 		}
 		put.Profiles = in.Profiles
 	}
@@ -204,7 +209,7 @@ func buildUpdate(d *Deps, in opIn) (*step, error) {
 		return nil, errors.New("nothing to change: the instance already has these values")
 	}
 	st := &step{
-		Target: in.Name, Kind: kindChange, Changes: changes,
+		Target: in.Name, Kind: kindChange, Changes: changes, Host: host,
 		Summary: fmt.Sprintf("update %s: %s", in.Name, strings.Join(sortedKeys(changes), ", ")),
 		run: func(ctx context.Context) (map[string]any, error) {
 			op, err := srv.UpdateInstance(in.Name, put, etag)

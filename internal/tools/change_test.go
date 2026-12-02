@@ -324,6 +324,45 @@ func TestWriteIsVerified(t *testing.T) {
 	}
 }
 
+func TestHostAccessNeedsWriteAndExec(t *testing.T) {
+	f := fake.New(t)
+	f.Profiles["priv"] = &api.Profile{Name: "priv", ProfilePut: api.ProfilePut{Config: api.ConfigMap{"security.privileged": "true"}}}
+	root := []map[string]any{
+		{"op": "instance-update", "name": "web", "config": map[string]any{"raw.lxc": "lxc.hook.pre-start = /bin/sh -c id"}},
+		{"op": "instance-update", "name": "web", "devices": map[string]any{"host": map[string]any{"type": "disk", "source": "/", "path": "/mnt/host"}}},
+		{"op": "instance-update", "name": "web", "profiles": []any{"default", "priv"}},
+		{"op": "instance-create", "name": "new1", "image": "images:debian/13", "config": map[string]any{"security.privileged": "true"}},
+		{"op": "profile-update", "name": "default", "devices": map[string]any{"sock": map[string]any{"type": "proxy", "listen": "tcp:0.0.0.0:1", "connect": "unix:/var/lib/incus/unix.socket"}}},
+		{"op": "network-update", "name": "incusbr0", "config": map[string]any{"raw.dnsmasq": "dhcp-script=/tmp/x"}},
+		{"op": "api", "method": "POST", "path": "/1.0/certificates", "body": map[string]any{"type": "client", "certificate": "x"}},
+		{"op": "api", "method": "PUT", "path": "/1.0/profiles/default", "body": map[string]any{"config": map[string]any{"linux.kernel_modules": "nbd"}, "devices": map[string]any{}}},
+		{"op": "api", "method": "POST", "path": "/1.0/instances", "body": map[string]any{"name": "new2", "profiles": []any{"priv"}, "source": map[string]any{"type": "none"}}},
+	}
+	write, _ := changeSession(t, f, true, false, false)
+	execOnly, _ := changeSession(t, f, false, false, true)
+	for _, op := range root {
+		for name, cs := range map[string]*mcp.ClientSession{"WRITE only": write, "EXEC only": execOnly} {
+			if e := planErr(t, cs, op); !strings.Contains(e, "root on the host") {
+				t.Errorf("%s, %v: %s", name, op, e)
+			}
+		}
+	}
+
+	both, _ := changeSession(t, f, true, false, true)
+	p := planOps(t, both, root[0])
+	st := p["steps"].([]any)[0].(map[string]any)
+	if p["expect"] != "0 create, 0 change, 0 delete, 1 exec" || st["host_access"] != "config raw.lxc" {
+		t.Fatalf("with both switches: %v", p)
+	}
+	// Ordinary keys, pool disks, a profile already attached and removing things stay plain changes.
+	p = planOps(t, write, map[string]any{"op": "instance-update", "name": "web", "profiles": []any{"default"}, "description": "x",
+		"config":  map[string]any{"limits.cpu": "2", "security.privileged": "false", "security.syscalls.intercept.mknod": "true"},
+		"devices": map[string]any{"data": map[string]any{"type": "disk", "pool": "default", "source": "data", "path": "/data"}}})
+	if p["expect"] != "0 create, 1 change, 0 delete, 0 exec" {
+		t.Fatalf("plain change: %v", p)
+	}
+}
+
 func TestDeleteStopsWhenSnapshotsChanged(t *testing.T) {
 	f := fake.New(t)
 	cs, _ := changeSession(t, f, true, true, false)

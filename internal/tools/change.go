@@ -6,10 +6,12 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
 	"github.com/google/jsonschema-go/jsonschema"
+	incus "github.com/lxc/incus/v7/client"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
@@ -74,7 +76,7 @@ func addOp(name, doc string, b builder) {
 	opDocs = append(opDocs, "- "+name+": "+doc)
 }
 
-const planDesc = `Plans changes to Incus without making them. Returns a plan_id, every step with what it would change, and an expect text such as "0 create, 1 change, 0 delete, 0 exec". Nothing is written until incus_apply is called with that plan_id and expect. Plans expire after 15 minutes and are used once. A step is refused at plan time when its object is missing, already in the wanted state, or needs a switch this server does not have (INCUS_MCP_WRITE for create and change, INCUS_MCP_DELETE for delete and snapshot-restore, INCUS_MCP_EXEC for exec).
+const planDesc = `Plans changes to Incus without making them. Returns a plan_id, every step with what it would change, and an expect text such as "0 create, 1 change, 0 delete, 0 exec". Nothing is written until incus_apply is called with that plan_id and expect. Plans expire after 15 minutes and are used once. A step is refused at plan time when its object is missing, already in the wanted state, or needs a switch this server does not have (INCUS_MCP_WRITE for create and change, INCUS_MCP_DELETE for delete and snapshot-restore, INCUS_MCP_EXEC for exec). A change that gives root on the host (raw.* keys, a privileged container, host devices or host-path disks, such a profile, trusting a certificate) shows host_access, counts as exec and needs both INCUS_MCP_WRITE and INCUS_MCP_EXEC.
 
 Ops:
 `
@@ -135,7 +137,10 @@ func (d *Deps) plan(in planIn) (any, error) {
 			return nil, fmt.Errorf("op %d (%s %s): %w", i+1, op.Op, op.Name, err)
 		}
 		st.Op, st.Project = op.Op, op.Project
-		if err := d.allowed(st.Kind); err != nil {
+		if st.Host != "" {
+			st.Kind = kindExec // counted as exec, so the expect text shows it
+		}
+		if err := d.allowed(st); err != nil {
 			return nil, fmt.Errorf("op %d (%s %s): %w", i+1, op.Op, op.Name, err)
 		}
 		steps = append(steps, st)
@@ -153,9 +158,13 @@ func (d *Deps) plan(in planIn) (any, error) {
 	}, nil
 }
 
-// allowed checks the server's switches for a kind of step.
-func (d *Deps) allowed(kind string) error {
-	switch kind {
+// allowed checks the server's switches for a step. A step that gives root on the host needs both
+// WRITE and EXEC.
+func (d *Deps) allowed(st *step) error {
+	if st.Host != "" && (!d.Cfg.Write || !d.Cfg.Exec) {
+		return fmt.Errorf("this change gives root on the host (%s), so it needs INCUS_MCP_WRITE=1 and INCUS_MCP_EXEC=1", st.Host)
+	}
+	switch st.Kind {
 	case kindCreate, kindChange:
 		if !d.Cfg.Write {
 			return errors.New("this server does not apply changes (INCUS_MCP_WRITE is not set)")
@@ -179,7 +188,7 @@ func (d *Deps) apply(ctx context.Context, in applyIn) (any, error) {
 	}
 	results := make([]map[string]any, 0, len(pl.Steps))
 	for i, st := range pl.Steps {
-		if err := d.allowed(st.Kind); err != nil { // the switches may not change, but check again
+		if err := d.allowed(st); err != nil { // the switches may not change, but check again
 			return stopped(pl, results, i, err), nil
 		}
 		out, err := st.run(ctx)
@@ -248,6 +257,57 @@ func validName(what, n string) error {
 		return fmt.Errorf("%s %q is not valid: letters, digits and hyphens, starting with a letter, at most 63 characters", what, n)
 	}
 	return nil
+}
+
+// allowedIntercept are the syscall intercepts a restricted Incus project allows; any other
+// security.syscalls.intercept.* key reaches into the host.
+var allowedIntercept = []string{
+	"security.syscalls.intercept.bpf", "security.syscalls.intercept.bpf.devices", "security.syscalls.intercept.mknod",
+	"security.syscalls.intercept.mount", "security.syscalls.intercept.mount.fuse", "security.syscalls.intercept.setxattr",
+	"security.syscalls.intercept.sysinfo",
+}
+
+// hostAccess returns the first config key or device that gives root on the host, as Incus's
+// restricted projects judge it, or "" when there is none. Only values being set count.
+func hostAccess(config map[string]string, devices map[string]map[string]string) string {
+	for _, k := range sortedKeys(config) {
+		v := strings.ToLower(config[k])
+		switch {
+		case strings.HasPrefix(k, "raw."), strings.HasPrefix(k, "security.bpffs"),
+			k == "linux.kernel_modules", k == "security.idmap.base",
+			k == "security.privileged" && slices.Contains([]string{"true", "1", "yes", "on"}, v),
+			strings.HasPrefix(k, "security.syscalls.intercept.") && !slices.Contains(allowedIntercept, k):
+			return "config " + k
+		}
+	}
+	for _, name := range sortedKeys(devices) {
+		dev := devices[name]
+		switch dev["type"] {
+		case "unix-char", "unix-block", "unix-hotplug", "gpu", "usb", "pci", "infiniband", "proxy":
+			return "device " + name + " (" + dev["type"] + ")"
+		case "disk":
+			if dev["pool"] == "" && dev["source"] != "" && dev["source"] != "cloud-init:config" && dev["source"] != "agent:config" {
+				return "device " + name + " (disk from host " + dev["source"] + ")"
+			}
+		}
+	}
+	return ""
+}
+
+// profileAccess checks that each profile exists and returns the first host access that a profile
+// not already attached (have) would bring.
+func profileAccess(srv incus.InstanceServer, names, have []string) (string, error) {
+	host := ""
+	for _, p := range names {
+		prof, _, err := srv.GetProfile(p)
+		if err != nil {
+			return "", fmt.Errorf("profile %q: %w", p, fail("get profile", err))
+		}
+		if h := hostAccess(prof.Config, prof.Devices); h != "" && host == "" && !slices.Contains(have, p) {
+			host = "profile " + p + ": " + h
+		}
+	}
+	return host, nil
 }
 
 // maskedDiff returns the keys that differ between two configs, with secret values hidden, for

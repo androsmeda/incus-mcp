@@ -35,6 +35,7 @@ type step struct {
 	Summary string         `json:"summary"`
 	Changes map[string]any `json:"changes,omitempty"`
 	Warning string         `json:"warning,omitempty"`
+	Host    string         `json:"host_access,omitempty"` // what in the change gives root on the host; such a step counts as exec
 
 	run func(ctx context.Context) (map[string]any, error)
 }

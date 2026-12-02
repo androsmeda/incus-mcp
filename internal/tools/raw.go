@@ -118,6 +118,58 @@ func rawKind(method, tmpl string, body any) string {
 	return kindChange
 }
 
+// rawHost applies hostAccess to a raw write, the way the ops do: config, devices and newly
+// attached profiles of instances, profiles and networks, and any change to who Incus trusts.
+func rawHost(srv incus.InstanceServer, method, tmpl, path string, body, before any) (string, error) {
+	if method == "DELETE" {
+		return "", nil
+	}
+	if strings.HasPrefix(tmpl, "/1.0/certificates") || tmpl == "/1.0/cluster/certificate" || tmpl == "/1.0/cluster/members" {
+		return "changes which clients or servers Incus trusts", nil
+	}
+	m, ok := body.(map[string]any)
+	scoped := strings.HasPrefix(tmpl, "/1.0/instances") || strings.HasPrefix(tmpl, "/1.0/profiles") || strings.HasPrefix(tmpl, "/1.0/networks")
+	if !ok || !scoped {
+		return "", nil
+	}
+	devices := map[string]map[string]string{}
+	if devs, ok := m["devices"].(map[string]any); ok {
+		for name, dev := range devs {
+			devices[name] = stringMap(dev)
+		}
+	}
+	if h := hostAccess(stringMap(m["config"]), devices); h != "" {
+		return h, nil
+	}
+	if !strings.HasPrefix(tmpl, "/1.0/instances") {
+		return "", nil
+	}
+	var have []string
+	if b, ok := before.(map[string]any); ok {
+		have = stringList(b["profiles"])
+	}
+	u, err := url.Parse(path)
+	if err != nil {
+		return "", err
+	}
+	if p := u.Query().Get("project"); p != "" {
+		srv = srv.UseProject(p)
+	}
+	return profileAccess(srv, stringList(m["profiles"]), have)
+}
+
+func stringList(v any) []string {
+	var out []string
+	if l, ok := v.([]any); ok {
+		for _, x := range l {
+			if s, ok := x.(string); ok {
+				out = append(out, s)
+			}
+		}
+	}
+	return out
+}
+
 func buildAPI(d *Deps, in opIn) (*step, error) {
 	method := strings.ToUpper(strings.TrimSpace(in.Method))
 	switch method {
@@ -152,8 +204,12 @@ func buildAPI(d *Deps, in opIn) (*step, error) {
 		}
 	}
 	kind := rawKind(method, tmpl, in.Body)
+	host, err := rawHost(srv, method, tmpl, path, in.Body, changes["before"])
+	if err != nil {
+		return nil, err
+	}
 	return &step{
-		Target: in.Path, Kind: kind, Changes: changes,
+		Target: in.Path, Kind: kind, Changes: changes, Host: host,
 		Summary: fmt.Sprintf("%s %s", method, in.Path),
 		run: func(ctx context.Context) (map[string]any, error) {
 			return rawWrite(ctx, srv, method, path, in.Body, etag)
