@@ -43,7 +43,7 @@ The ops:
 
 Three switches decide what an apply may do. `INCUS_MCP_WRITE=1` allows creates and changes. `INCUS_MCP_DELETE=1` also allows deletes, snapshot restores and rebuilds, since a restore or a rebuild overwrites the disk. `INCUS_MCP_EXEC=1` allows running commands. A plan that needs a switch the server lacks is refused when it is made, and the switch is checked again on apply. Raw `api` calls are counted the same way: a rebuild through the API needs `INCUS_MCP_DELETE`, and an exec, a file write or a template change inside an instance needs `INCUS_MCP_EXEC`.
 
-`INCUS_MCP_WRITE` on its own is still admin access to Incus. With an unrestricted certificate, a change can add a `raw.lxc` hook, make an instance privileged, give it a disk device with a host path, or trust a new certificate, and each of those gives root on the host whether `INCUS_MCP_EXEC` is set or not. To limit what an apply can reach, trust the server's certificate with `--restricted --projects=...` and set `restricted=true` on those projects. Incus then refuses all four.
+Some changes give root on the host, and those need `INCUS_MCP_WRITE=1` and `INCUS_MCP_EXEC=1` together: a `raw.*` key (a `raw.lxc` hook or `raw.dnsmasq`, for example), `linux.kernel_modules`, a privileged container, a host device (unix, GPU, USB, PCI, proxy) or a disk from a host path, a profile that carries one of these, and trusting a certificate or a new cluster member. The plan shows such a step with `host_access` and counts it as exec. The list follows what Incus blocks in a restricted project. For Incus itself to refuse them too, trust the server's certificate with `--restricted --projects=...` and set `restricted=true` on those projects.
 
 Before anything runs, an op is refused if its object is missing, already in the wanted state, still in use (for deletes) or badly named. An instance-update that would change nothing is refused too.
 
@@ -59,7 +59,7 @@ Every plan and every applied step is appended to `audit.jsonl` in the state dire
 
 ## Text from inside instances
 
-Some answers carry text that whoever controls an instance can write: `incus_instance_log`, the output of `exec`, and what `incus_get` reads from inside an instance, such as files and exec logs. The model reads it like any other tool result, so a guest can plant instructions in it. Such text cannot change anything on its own, because every write still needs a plan, its expect text and an apply. Keep a person in front of `incus_apply` (Claude Code asks before each call unless you allow the tool), and when a model works with instances you don't trust, run the server without `INCUS_MCP_EXEC`. If it has `INCUS_MCP_WRITE`, give it a restricted certificate too (see above).
+Some answers carry text that whoever controls an instance can write: `incus_instance_log`, the output of `exec`, and what `incus_get` reads from inside an instance, such as files and exec logs. The model reads it like any other tool result, so a guest can plant instructions in it. Such text cannot change anything on its own, because every write still needs a plan, its expect text and an apply. Keep a person in front of `incus_apply` (Claude Code asks before each call unless you allow the tool), and when a model works with instances you don't trust, run the server without `INCUS_MCP_EXEC`, which also refuses the changes that give root on the host (see above).
 
 ## Install
 

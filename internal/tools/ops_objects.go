@@ -122,7 +122,7 @@ func (o object) create(d *Deps, in opIn) (*step, error) {
 	}
 	srv := d.Srv
 	return &step{
-		Target: in.Name, Kind: kindCreate, Summary: "create " + o.kind + " " + in.Name,
+		Target: in.Name, Kind: kindCreate, Summary: "create " + o.kind + " " + in.Name, Host: hostAccess(in.Config, in.Devices),
 		Changes: map[string]any{"body": maskAny(toAny(body))},
 		run: func(ctx context.Context) (map[string]any, error) {
 			return rawWrite(ctx, srv, "POST", path, body, "")
@@ -193,7 +193,7 @@ func (o object) update(d *Deps, in opIn) (*step, error) {
 	}
 	srv := d.Srv
 	st := &step{
-		Target: in.Name, Kind: kindChange, Changes: changes,
+		Target: in.Name, Kind: kindChange, Changes: changes, Host: hostAccess(in.Config, in.Devices),
 		Summary: fmt.Sprintf("update %s %s: %s", o.kind, in.Name, strings.Join(sortedKeys(changes), ", ")),
 		run: func(ctx context.Context) (map[string]any, error) {
 			out, err := rawWrite(ctx, srv, "PUT", path, put, etag)
