@@ -271,7 +271,7 @@ func (f *Incus) serverInfo() api.Server {
 		ServerUntrusted: api.ServerUntrusted{
 			APIVersion: "1.0", Auth: f.Auth,
 			APIExtensions: allExtensions,
-			ServerPut:     api.ServerPut{Config: api.ConfigMap{"core.https_address": "10.123.45.1:8443", "loki.auth.password": "pw", "network.ovn.client_key": "-----BEGIN PRIVATE KEY-----"}},
+			ServerPut:     api.ServerPut{Config: api.ConfigMap{"core.https_address": "10.123.45.1:8443", "loki.auth.password": "pw", "network.ovn.client_key": "-----BEGIN PRIVATE KEY-----"}}, // ci: ok (fake config for the masking tests, no key)
 		},
 		Environment: api.ServerEnvironment{
 			ServerName: "server1", ServerVersion: "6.0.4", ServerClustered: f.Clustered,
