@@ -13,11 +13,12 @@ Reads are always on. Each is annotated read-only and closed-world.
 | `incus_server` | Version, API extensions, storage, kernel, clustering, whether this client is trusted; with `resources=true` the host's CPU, memory, disks and GPUs |
 | `incus_instances` | Containers and VMs with status, addresses, CPU and memory use, limits, profiles. Filters: `type`, `status`, `project`, `all_projects` |
 | `incus_instance` | One instance: own and expanded config and devices, live state, snapshots, backups |
-| `incus_instance_log` | Lists an instance's log files, or returns the end of one |
+| `incus_instance_log` | Lists an instance's log files, or returns the end of one; with `console=true`, the end of its console log |
 | `incus_profiles`, `incus_networks`, `incus_storage` | Profiles; networks with state and DHCP leases; pools with space used and their volumes |
 | `incus_images`, `incus_projects`, `incus_cluster` | Local images; projects; cluster members |
 | `incus_operations`, `incus_warnings` | Background operations; server warnings |
-| `incus_get` | Any other GET on the REST API, with the path checked against the Incus REST spec |
+| `incus_events` | Listens on the event stream for up to 60 seconds and returns what came: lifecycle, operation and logging events |
+| `incus_get` | Any other GET on the REST API, with the path checked against the Incus REST spec. Large JSON comes in pages; files, logs, metrics and exports come back as text or are saved to a file (see below) |
 
 Config values whose key looks like a secret (password, secret, token, private key, API key) come back as `<hidden>` in every answer, the audit log included.
 
@@ -35,13 +36,14 @@ The ops:
 | `instance-state` | start, stop, restart, freeze, unfreeze |
 | `instance-rename`, `instance-delete` | Rename a stopped instance; delete one with its snapshots (a running one only with `force=true`) |
 | `snapshot-create`, `snapshot-restore`, `snapshot-delete` | Snapshots, with optional expiry |
-| `exec` | Runs a command in a running instance and returns exit code, stdout and stderr (64 KiB each) |
+| `exec` | Runs a command in a running instance and returns exit code, stdout and stderr (64 KiB each; longer output is saved in full to a file) |
+| `files-push` | Writes a file, directory or symlink inside an instance, with optional owner, mode and append. The content is text, base64, or a file on the server's machine |
 | `profile-*`, `network-*`, `volume-*`, `project-*` | create, update, delete |
-| `api` | Any other POST, PUT, PATCH or DELETE on the REST API, checked against the REST spec |
+| `api` | Any other POST, PUT, PATCH or DELETE on the REST API, checked against the REST spec. The body is JSON, or raw bytes (`content` or `content_base64`) with extra headers |
 
 ## How changes stay safe
 
-Three switches decide what an apply may do. `INCUS_MCP_WRITE=1` allows creates and changes. `INCUS_MCP_DELETE=1` also allows deletes, snapshot restores and rebuilds, since a restore or a rebuild overwrites the disk. `INCUS_MCP_EXEC=1` allows running commands. A plan that needs a switch the server lacks is refused when it is made, and the switch is checked again on apply. Raw `api` calls are counted the same way: a rebuild through the API needs `INCUS_MCP_DELETE`, and an exec, a file write or a template change inside an instance needs `INCUS_MCP_EXEC`.
+Three switches decide what an apply may do. `INCUS_MCP_WRITE=1` allows creates and changes. `INCUS_MCP_DELETE=1` also allows deletes, snapshot restores and rebuilds, since a restore or a rebuild overwrites the disk. `INCUS_MCP_EXEC=1` allows running commands. A plan that needs a switch the server lacks is refused when it is made, and the switch is checked again on apply. Raw `api` calls are counted the same way: a rebuild through the API needs `INCUS_MCP_DELETE`, and an exec, a file write or a template change inside an instance needs `INCUS_MCP_EXEC`. So does `files-push`.
 
 Some changes give root on the host, and those need `INCUS_MCP_WRITE=1` and `INCUS_MCP_EXEC=1` together: a `raw.*` key (a `raw.lxc` hook or `raw.dnsmasq`, for example), `linux.kernel_modules`, a privileged container, a host device (unix, GPU, USB, PCI, proxy) or a disk from a host path, a profile that carries one of these, and trusting a certificate or a new cluster member. The plan shows such a step with `host_access` and counts it as exec. The list follows what Incus blocks in a restricted project. For Incus itself to refuse them too, trust the server's certificate with `--restricted --projects=...` and set `restricted=true` on those projects.
 
@@ -55,11 +57,27 @@ A plan is used once and expires after 15 minutes. It lives only in the running p
 
 Every plan and every applied step is appended to `audit.jsonl` in the state directory. If the log cannot be written, the apply stops.
 
-`incus_get` and the `api` op accept only a method and path that exist in the Incus REST spec bundled with the build. A mistyped path is refused here and never reaches the server.
+`incus_get` and the `api` op check the method and path against the Incus REST spec bundled with the build. Incus ignores what it does not know and still answers, so a mistyped path is refused here and never reaches the server. A route newer than the bundled spec goes through only with `acknowledge_unknown_route=true`. The answer or plan then carries a warning, and an `api` call on such a route counts as a delete, or as exec when its path names `exec`, `console`, `files`, `sftp` or `metadata`. A path that leaves `/1.0` or has `..` in it is refused either way.
+
+A push from a local file (`source`) records the file's size and SHA-256 in the plan, and the apply refuses to send it if the file changed since. The server's own client key is never accepted as a source.
 
 ## Text from inside instances
 
-Some answers carry text that whoever controls an instance can write: `incus_instance_log`, the output of `exec`, and what `incus_get` reads from inside an instance, such as files and exec logs. The model reads it like any other tool result, so a guest can plant instructions in it. Such text cannot change anything on its own, because every write still needs a plan, its expect text and an apply. Keep a person in front of `incus_apply` (Claude Code asks before each call unless you allow the tool), and when a model works with instances you don't trust, run the server without `INCUS_MCP_EXEC`, which also refuses the changes that give root on the host (see above).
+Some answers carry text that whoever controls an instance can write: `incus_instance_log` (the console log too), the output of `exec`, logging events from `incus_events`, and what `incus_get` reads from inside an instance, such as files and exec logs. The model reads it like any other tool result, so a guest can plant instructions in it. Such text cannot change anything on its own, because every write still needs a plan, its expect text and an apply. Keep a person in front of `incus_apply` (Claude Code asks before each call unless you allow the tool), and when a model works with instances you don't trust, run the server without `INCUS_MCP_EXEC`, which also refuses the changes that give root on the host (see above).
+
+## Large answers and files
+
+A tool result holds at most 256 KiB. When the JSON from `incus_get` is larger, the answer carries one page of the serialized JSON (`metadata_page`) with `total_bytes` and `next_offset`. Ask again with `offset` set to `next_offset` until an answer has no `next_offset`. Secret-looking values are hidden before the JSON is cut into pages. The object can change between two calls, so a long read is not a snapshot.
+
+Answers that are not JSON, such as a file from `/1.0/instances/<name>/files?path=...`, an exec log from `/1.0/instances/<name>/logs/exec-output/<file>`, `/1.0/metrics`, or an image or backup export, come back as text if they are UTF-8 and fit in one page. Anything larger, or binary, is saved to `files/` in the state directory, and the answer gives `saved_to`, `size`, `content_type` and `sha256`, plus the first page when it is text (`offset` pages through the rest). `save=true` always saves; for JSON it saves the masked metadata. File answers also carry Incus's `X-Incus-uid`, `X-Incus-gid`, `X-Incus-mode` and `X-Incus-type` headers. File contents are not masked.
+
+`exec` keeps 64 KiB of stdout and of stderr in its answer. When a command prints more, the whole stream goes to a file in the same folder, and `full_output` gives its path, size and SHA-256.
+
+Saved files stay in the state directory's `files/` folder until you delete them. They are written with mode 0600.
+
+## What it does not do
+
+The console, `sftp` and an operation's own websocket (`/1.0/operations/<id>/websocket`) are interactive sessions, and an MCP tool call is a single request and answer, so this server does not open them. Use `exec` to run commands, `files-push` and `incus_get` on `.../files` to move files, `incus_instance_log` with `console=true` to read what the console printed, and `incus_events` for the event stream.
 
 ## Install
 
@@ -99,7 +117,7 @@ At start it checks that Incus trusts it. Incus answers untrusted clients too, so
 | `INCUS_MCP_PROJECT` | `default` | Project for tools called without one |
 | `INCUS_MCP_TOOLS` | `read` | `read`, or `all` for plan and apply |
 | `INCUS_MCP_WRITE`, `INCUS_MCP_DELETE`, `INCUS_MCP_EXEC` | off | What an apply may do, see above |
-| `INCUS_MCP_STATE_DIR` | user config dir `/incus-mcp` | Where `audit.jsonl` goes |
+| `INCUS_MCP_STATE_DIR` | user config dir `/incus-mcp` | Where `audit.jsonl` goes, and saved answers and exec output (`files/`) |
 | `INCUS_MCP_TRANSPORT` | `stdio` | `stdio` or `http` |
 | `INCUS_MCP_HTTP_ADDR` | `127.0.0.1:8000` | HTTP listen address |
 | `INCUS_MCP_HTTP_TOKEN` | | Required for HTTP: at least 32 printable characters |
@@ -137,7 +155,13 @@ go test -race ./...   # needs cgo; CI runs it on Linux
 
 The tests run the real Incus client library against a fake Incus server (`internal/fake`) over HTTPS with a pinned certificate, including async operations, ETags and exec over websockets.
 
-`internal/spec/routes.txt` is generated from `doc/rest-api.yaml` in the Incus repository. For a new Incus release:
+`internal/spec/routes.txt` is generated from `doc/rest-api.yaml` in the Incus repository. The server never fetches the spec; it is part of the build. To refresh it, change the version in the `go:generate` line in `internal/spec/spec.go` and run:
+
+```sh
+go generate ./internal/spec
+```
+
+That downloads `rest-api.yaml` for that release from GitHub. From a local copy instead:
 
 ```sh
 go run ./internal/spec/gen path/to/rest-api.yaml v7.7.0 > internal/spec/routes.txt

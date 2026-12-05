@@ -18,11 +18,11 @@ import (
 // opIn is one requested change. Which fields apply depends on op; the descriptions say which.
 type opIn struct {
 	Op      string `json:"op" jsonschema:"What to do. See the tool description for each op's fields"`
-	Name    string `json:"name,omitempty" jsonschema:"The instance (or other object) the op is about"`
+	Name    string `json:"name,omitempty" jsonschema:"The instance (or other object) the op is about. files-push: the instance"`
 	Project string `json:"project,omitempty" jsonschema:"Incus project. Default: the server's configured project"`
 
 	Image       string                       `json:"image,omitempty" jsonschema:"instance-create: images:<alias> from the public image server (e.g. images:debian/13), or a local alias or fingerprint"`
-	Type        string                       `json:"type,omitempty" jsonschema:"instance-create: container (default) or virtual-machine"`
+	Type        string                       `json:"type,omitempty" jsonschema:"instance-create: container (default) or virtual-machine. files-push: file (default), directory or symlink"`
 	Profiles    []string                     `json:"profiles,omitempty" jsonschema:"instance-create: profiles (default: default). instance-update: replaces the profile list"`
 	Config      map[string]string            `json:"config,omitempty" jsonschema:"instance-create: config. instance-update: keys to set"`
 	Devices     map[string]map[string]string `json:"devices,omitempty" jsonschema:"instance-create: devices. instance-update: devices to add or replace, by device name"`
@@ -41,10 +41,20 @@ type opIn struct {
 	Stateful bool   `json:"stateful,omitempty" jsonschema:"snapshot-create: include the running memory state"`
 	Expires  string `json:"expires,omitempty" jsonschema:"snapshot-create: expiry as a Go duration, e.g. 72h"`
 
-	Method string `json:"method,omitempty" jsonschema:"api: POST, PUT, PATCH or DELETE"`
-	Path   string `json:"path,omitempty" jsonschema:"api: the API path under /1.0, with an optional query string"`
-	Body   any    `json:"body,omitempty" jsonschema:"api: the JSON body, as the Incus REST API documents it"`
-	Pool   string `json:"pool,omitempty" jsonschema:"volume-*: the storage pool"`
+	Method     string            `json:"method,omitempty" jsonschema:"api: POST, PUT, PATCH or DELETE"`
+	Path       string            `json:"path,omitempty" jsonschema:"api: the API path under /1.0, with an optional query string. files-push: the absolute path inside the instance"`
+	Body       any               `json:"body,omitempty" jsonschema:"api: the JSON body, as the Incus REST API documents it"`
+	Headers    map[string]string `json:"headers,omitempty" jsonschema:"api: extra request headers, e.g. X-Incus-uid, X-Incus-mode, X-Incus-type, Content-Type"`
+	AckUnknown bool              `json:"acknowledge_unknown_route,omitempty" jsonschema:"api: send a path the bundled REST spec does not know (a route newer than this build). It then counts as delete, or as exec for paths naming exec, console, files, sftp or metadata"`
+	Pool       string            `json:"pool,omitempty" jsonschema:"volume-*: the storage pool"`
+
+	Content       string `json:"content,omitempty" jsonschema:"api: a raw (non-JSON) body as text. files-push: the file content as text, or a symlink's target"`
+	ContentBase64 string `json:"content_base64,omitempty" jsonschema:"api, files-push: like content, base64-encoded, for binary data"`
+	Source        string `json:"source,omitempty" jsonschema:"files-push: a file on the machine this server runs on, pushed as the content. The plan records its size and sha256 and the apply refuses it if it changed"`
+	UID           *int64 `json:"uid,omitempty" jsonschema:"files-push: owner uid (default: Incus's, 0 for a new file)"`
+	GID           *int64 `json:"gid,omitempty" jsonschema:"files-push: owner gid"`
+	Mode          string `json:"mode,omitempty" jsonschema:"files-push: octal permissions, e.g. 0644"`
+	Append        bool   `json:"append,omitempty" jsonschema:"files-push: append to the file instead of replacing it"`
 
 	Command []string          `json:"command,omitempty" jsonschema:"exec: the command and its arguments, run without a shell (use [\"sh\",\"-c\",\"...\"] for one)"`
 	Env     map[string]string `json:"env,omitempty" jsonschema:"exec: extra environment variables"`

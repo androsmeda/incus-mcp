@@ -4,6 +4,7 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
+	"io"
 	"net/http"
 	"strconv"
 	"strings"
@@ -194,6 +195,42 @@ func (f *Incus) serveWrite(w http.ResponseWriter, r *http.Request) bool {
 		}
 		inst.Snapshots = kept
 		f.asyncOK(w, nil)
+
+	case len(parts) == 3 && parts[2] == "console" && r.Method == http.MethodGet:
+		w.Header().Set("Content-Type", "application/octet-stream")
+		_, _ = w.Write([]byte(f.Console[parts[1]]))
+
+	case len(parts) == 3 && parts[2] == "files" && r.Method == http.MethodGet:
+		file, ok := f.Files[parts[1]+":"+r.URL.Query().Get("path")]
+		if !ok {
+			f.fail(w, http.StatusNotFound, "No such file or directory")
+			return true
+		}
+		w.Header().Set("Content-Type", "application/octet-stream")
+		w.Header().Set("X-Incus-uid", file.UID)
+		w.Header().Set("X-Incus-gid", file.GID)
+		w.Header().Set("X-Incus-mode", file.Mode)
+		w.Header().Set("X-Incus-type", file.Type)
+		_, _ = w.Write(file.Content)
+
+	case len(parts) == 3 && parts[2] == "files" && r.Method == http.MethodPost:
+		b, err := io.ReadAll(r.Body)
+		if err != nil {
+			f.fail(w, http.StatusBadRequest, err.Error())
+			return true
+		}
+		key := parts[1] + ":" + r.URL.Query().Get("path")
+		file := &File{Content: b, UID: r.Header.Get("X-Incus-uid"), GID: r.Header.Get("X-Incus-gid"),
+			Mode: r.Header.Get("X-Incus-mode"), Type: r.Header.Get("X-Incus-type"), ContentType: r.Header.Get("Content-Type")}
+		if file.Type == "" {
+			file.Type = "file"
+		}
+		if old, ok := f.Files[key]; ok && r.Header.Get("X-Incus-write") == "append" {
+			old.Content = append(old.Content, b...)
+			file = old
+		}
+		f.Files[key] = file
+		f.sync(w, map[string]any{}, "")
 
 	case len(parts) == 3 && parts[2] == "exec" && r.Method == http.MethodPost:
 		var req api.InstanceExecPost
@@ -418,4 +455,42 @@ func (f *Incus) serveProfileWrite(w http.ResponseWriter, r *http.Request, parts 
 		return false
 	}
 	return true
+}
+
+// File is a file inside an instance. The ownership fields hold the X-Incus-* header values.
+type File struct {
+	Content              []byte
+	UID, GID, Mode, Type string
+	ContentType          string // of the push that wrote it
+}
+
+// serveEvents sends Events (only the types asked for) to a websocket listener, then waits until
+// the listener goes away, as Incus keeps the stream open.
+func (f *Incus) serveEvents(w http.ResponseWriter, r *http.Request) {
+	types := map[string]bool{}
+	for _, t := range strings.Split(r.URL.Query().Get("type"), ",") {
+		if t != "" {
+			types[t] = true
+		}
+	}
+	f.mu.Lock()
+	events := f.Events
+	f.mu.Unlock()
+	c, err := upgrader.Upgrade(w, r, nil)
+	if err != nil {
+		return
+	}
+	defer c.Close()
+	for _, ev := range events {
+		if t, _ := ev["type"].(string); len(types) == 0 || types[t] {
+			if err := c.WriteJSON(ev); err != nil {
+				return
+			}
+		}
+	}
+	for {
+		if _, _, err := c.ReadMessage(); err != nil {
+			return
+		}
+	}
 }

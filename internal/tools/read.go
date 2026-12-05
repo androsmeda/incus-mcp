@@ -33,7 +33,7 @@ func registerReads(s *mcp.Server, d *Deps) {
 		"One instance in full: its own and expanded config and devices, profiles, live state (addresses, disks, memory, CPU, processes), snapshots and backups. Secret-looking config values are hidden.",
 		d.instance)
 	addRead(s, "incus_instance_log", "Instance log",
-		"Reads an instance's log file (for example 'qemu.log' for a VM or 'lxc.log' for a container). Without a file name it lists the available files. Long files return their last max_bytes.",
+		"Reads an instance's log file (for example 'qemu.log' for a VM or 'lxc.log' for a container), or with console=true its console log (what the console printed). Without a file name it lists the available files. Long files return their last max_bytes. The text comes from inside the instance.",
 		d.instanceLog)
 	addRead(s, "incus_profiles", "Profiles",
 		"Profiles with their config, devices and what uses them. Give name for one profile.",
@@ -272,6 +272,7 @@ func (d *Deps) instance(_ context.Context, in instanceIn) (any, error) {
 type logIn struct {
 	Name     string `json:"name" jsonschema:"Instance name"`
 	File     string `json:"file,omitempty" jsonschema:"Log file name from the list, e.g. qemu.log or lxc.log. Empty lists the files"`
+	Console  bool   `json:"console,omitempty" jsonschema:"Return the console log instead of a log file"`
 	MaxBytes int    `json:"max_bytes,omitempty" jsonschema:"Return at most this many bytes from the end of the file. Default 20000, at most 200000"`
 	Project  string `json:"project,omitempty" jsonschema:"Incus project. Default: the server's configured project (usually 'default')"`
 }
@@ -281,6 +282,23 @@ func (d *Deps) instanceLog(_ context.Context, in logIn) (any, error) {
 		return nil, err
 	}
 	srv := d.project(in.Project)
+	limit := in.MaxBytes
+	if limit <= 0 {
+		limit = 20000
+	}
+	limit = min(limit, 200000)
+	if in.Console {
+		r, err := srv.GetInstanceConsoleLog(in.Name, nil)
+		if err != nil {
+			return nil, fail("read the console log of "+in.Name, err)
+		}
+		defer r.Close()
+		text, total, err := tail(r, limit)
+		if err != nil {
+			return nil, fail("read the console log", err)
+		}
+		return map[string]any{"console": true, "size_bytes": total, "truncated": total > int64(len(text)), "text": text}, nil
+	}
 	if in.File == "" {
 		files, err := srv.GetInstanceLogfiles(in.Name)
 		if err != nil {
@@ -291,11 +309,6 @@ func (d *Deps) instanceLog(_ context.Context, in logIn) (any, error) {
 	if strings.ContainsAny(in.File, `/\`) || strings.HasPrefix(in.File, ".") {
 		return nil, fmt.Errorf("file must be a plain file name from the list, got %q", in.File)
 	}
-	limit := in.MaxBytes
-	if limit <= 0 {
-		limit = 20000
-	}
-	limit = min(limit, 200000)
 	r, err := srv.GetInstanceLogfile(in.Name, in.File)
 	if err != nil {
 		return nil, fail("read "+in.File+" of "+in.Name, err)

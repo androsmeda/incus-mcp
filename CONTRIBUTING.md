@@ -23,7 +23,10 @@ Issues and pull requests are welcome. Before adding a dependency, open an issue:
   - `plan.go`, `change.go`: the plan store, `incus_plan`, `incus_apply` and the step kinds
   - `ops_instance.go`: instance, snapshot and exec steps
   - `ops_objects.go`: profile, network, volume and project steps
+  - `ops_files.go`: the `files-push` step
   - `raw.go`: `incus_get` and the `api` op
+  - `events.go`: `incus_events`
+  - `files.go`: saving large or binary answers under the state directory
 - `internal/spec`: `routes.txt` is generated from Incus's `doc/rest-api.yaml` by `internal/spec/gen`, and `Match` checks raw calls against it.
 - `internal/audit`: `audit.jsonl` in the state directory.
 - `internal/fake`: the fake Incus server used by the tests. `extensions.go` is generated from the Incus client module; don't edit it by hand.
@@ -47,4 +50,4 @@ Use neutral names and documentation addresses: `server1`, `10.123.45.x`, `192.0.
 
 ## Incus versions
 
-The client module is `github.com/lxc/incus/v7`. Servers on 6.0 LTS work too, because the client checks API extensions per call. After moving to a new client version, regenerate `internal/spec/routes.txt` (see the README) and `internal/fake/extensions.go` from the same release.
+The client module is `github.com/lxc/incus/v7`. Servers on 6.0 LTS work too, because the client checks API extensions per call. After moving to a new client version, regenerate `internal/spec/routes.txt` (`go generate ./internal/spec` after updating the version in `spec.go`; see the README) and `internal/fake/extensions.go` from the same release.

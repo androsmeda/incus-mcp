@@ -2,10 +2,14 @@ package tools
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
+	"hash"
 	"maps"
 	"net/http"
+	"os"
 	"regexp"
 	"slices"
 	"sort"
@@ -26,7 +30,7 @@ func init() {
 	addOp("snapshot-create", "snapshot an instance (snapshot name optional, stateful, expires).", buildSnapshotCreate)
 	addOp("snapshot-restore", "restore an instance to a snapshot. Its current disk is overwritten, so this counts as a delete.", buildSnapshotRestore)
 	addOp("snapshot-delete", "delete one snapshot of an instance.", buildSnapshotDelete)
-	addOp("exec", "run a command inside a running instance (command, env, cwd, user, timeout). Returns exit code, stdout and stderr (each capped at 64 KiB). Counts as exec.", buildExec)
+	addOp("exec", "run a command inside a running instance (command, env, cwd, user, timeout). Returns exit code, stdout and stderr (each capped at 64 KiB; longer output is saved in full to a file on this server's machine and full_output gives its path, size and sha256). Counts as exec.", buildExec)
 }
 
 func notFound(err error) bool {
@@ -558,17 +562,34 @@ func buildSnapshotDelete(d *Deps, in opIn) (*step, error) {
 
 const execCap = 64 << 10
 
-// capped keeps the first n bytes written and counts the rest.
+// capped keeps the first n bytes written and counts the rest. Once more than n bytes come, the
+// whole stream also goes to a file in dir (when dir is set), so nothing is lost.
 type capped struct {
 	mu      sync.Mutex
 	buf     []byte
 	n       int
 	dropped int
+	dir     string
+	name    string
+	file    *os.File
+	size    int64
+	hash    hash.Hash
+	err     error
 }
 
 func (c *capped) Write(p []byte) (int, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	if c.file == nil && c.err == nil && c.dir != "" && len(c.buf)+len(p) > c.n {
+		c.spill()
+	}
+	if c.file != nil && c.err == nil {
+		if _, err := c.file.Write(p); err != nil {
+			c.err = err
+		}
+		c.hash.Write(p)
+		c.size += int64(len(p))
+	}
 	room := c.n - len(c.buf)
 	if room > 0 {
 		take := min(room, len(p))
@@ -580,10 +601,41 @@ func (c *capped) Write(p []byte) (int, error) {
 	return len(p), nil
 }
 
+// spill opens the file and writes what is buffered so far. The caller holds c.mu.
+func (c *capped) spill() {
+	f, err := newFile(c.dir, c.name)
+	if err != nil {
+		c.err = err
+		return
+	}
+	c.file, c.hash = f, sha256.New()
+	if _, err := f.Write(c.buf); err != nil {
+		c.err = err
+	}
+	c.hash.Write(c.buf)
+	c.size = int64(len(c.buf))
+}
+
 func (c *capped) result() (string, int) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	return string(c.buf), c.dropped
+}
+
+// saved closes the spill file and describes it; nil if nothing spilled.
+func (c *capped) saved() (any, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.file == nil {
+		return nil, c.err
+	}
+	if err := c.file.Close(); err != nil && c.err == nil {
+		c.err = err
+	}
+	if c.err != nil {
+		return nil, c.err
+	}
+	return saved{Path: c.file.Name(), Size: c.size, SHA256: hex.EncodeToString(c.hash.Sum(nil))}, nil
 }
 
 func buildExec(d *Deps, in opIn) (*step, error) {
@@ -617,7 +669,12 @@ func buildExec(d *Deps, in opIn) (*step, error) {
 		Target: in.Name, Kind: kindExec, Summary: fmt.Sprintf("run in %s: %s", in.Name, shown),
 		Changes: map[string]any{"command": in.Command, "env_keys": sortedKeys(in.Env), "cwd": in.Cwd, "user": req.User, "timeout_s": timeout},
 		run: func(ctx context.Context) (map[string]any, error) {
-			stdout, stderr := &capped{n: execCap}, &capped{n: execCap}
+			dir, derr := d.filesDir()
+			if derr != nil {
+				dir = "" // output past the cap is then dropped, and the answer says why
+			}
+			stdout := &capped{n: execCap, dir: dir, name: in.Name + "-stdout.txt"}
+			stderr := &capped{n: execCap, dir: dir, name: in.Name + "-stderr.txt"}
 			dataDone := make(chan bool)
 			op, err := srv.ExecInstance(in.Name, req, &incus.InstanceExecArgs{Stdout: stdout, Stderr: stderr, DataDone: dataDone})
 			if err != nil {
@@ -642,6 +699,20 @@ func buildExec(d *Deps, in opIn) (*step, error) {
 			res := map[string]any{"exit_code": code, "stdout": out, "stderr": errText}
 			if outDropped > 0 || errDropped > 0 {
 				res["truncated_bytes"] = map[string]int{"stdout": outDropped, "stderr": errDropped}
+				full := map[string]any{}
+				for name, c := range map[string]*capped{"stdout": stdout, "stderr": stderr} {
+					sv, err := c.saved()
+					switch {
+					case err != nil:
+						full[name] = "not saved: " + err.Error()
+					case sv != nil:
+						full[name] = sv
+					}
+				}
+				if derr != nil {
+					full["note"] = "output past 64 KiB was not saved: " + derr.Error()
+				}
+				res["full_output"] = full
 			}
 			return res, nil
 		},

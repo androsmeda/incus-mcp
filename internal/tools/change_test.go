@@ -2,6 +2,8 @@ package tools_test
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"os"
 	"path/filepath"
 	"strings"
@@ -24,7 +26,7 @@ func changeSession(t *testing.T, f *fake.Incus, write, del, exec bool) (*mcp.Cli
 	if err != nil {
 		t.Fatal(err)
 	}
-	cfg := &config.Config{Project: "default", Tools: config.ToolsAll, Write: write, Delete: del, Exec: exec}
+	cfg := &config.Config{Project: "default", Tools: config.ToolsAll, Write: write, Delete: del, Exec: exec, StateDir: dir}
 	s := mcp.NewServer(&mcp.Implementation{Name: "incus-mcp", Version: "test"}, nil)
 	tools.Register(s, &tools.Deps{Srv: f.Client(t), Cfg: cfg, Audit: log})
 	st, ct := mcp.NewInMemoryTransports()
@@ -449,6 +451,15 @@ func TestExec(t *testing.T) {
 	big := apply(t, cs, p)["steps"].([]any)[0].(map[string]any)["result"].(map[string]any)
 	if len(big["stdout"].(string)) != 64<<10 || big["truncated_bytes"].(map[string]any)["stdout"].(float64) != 6<<10 {
 		t.Fatalf("cap: len %d, %v", len(big["stdout"].(string)), big["truncated_bytes"])
+	}
+	// The output past the cap is not lost: the whole stream is in a file.
+	full := big["full_output"].(map[string]any)["stdout"].(map[string]any)
+	b, err := os.ReadFile(full["saved_to"].(string))
+	if err != nil || string(b) != strings.Repeat("y", 70<<10) || full["size"].(float64) != 70<<10 {
+		t.Fatalf("full output: %v, %d bytes, %v", err, len(b), full)
+	}
+	if sum := sha256.Sum256(b); hex.EncodeToString(sum[:]) != full["sha256"] {
+		t.Fatalf("full output hash: %v", full)
 	}
 }
 

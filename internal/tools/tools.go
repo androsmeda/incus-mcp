@@ -29,6 +29,7 @@ type Deps struct {
 func Register(s *mcp.Server, d *Deps) {
 	registerReads(s, d)
 	registerRawRead(s, d)
+	registerEvents(s, d)
 	if d.Cfg.Tools == config.ToolsAll {
 		if d.Audit == nil {
 			panic("tools: INCUS_MCP_TOOLS=all needs an audit log")
