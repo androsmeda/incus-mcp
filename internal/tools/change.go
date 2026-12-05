@@ -67,7 +67,7 @@ type planIn struct {
 }
 
 type applyIn struct {
-	PlanID string `json:"plan_id" jsonschema:"The plan_id from incus_plan"`
+	PlanID string `json:"plan_id" jsonschema:"The plan_id from the matching plan tool: incus_plan for incus_apply, incus_plan_critical for incus_apply_critical"`
 	Expect string `json:"expect" jsonschema:"The plan's expect text, unchanged, e.g. '0 create, 1 change, 0 delete, 0 exec'"`
 }
 
@@ -86,12 +86,16 @@ func addOp(name, doc string, b builder) {
 	opDocs = append(opDocs, "- "+name+": "+doc)
 }
 
-const planDesc = `Plans changes to Incus without making them. Returns a plan_id, every step with what it would change, and an expect text such as "0 create, 1 change, 0 delete, 0 exec". Nothing is written until incus_apply is called with that plan_id and expect. Hard stops are refused here and need incus_plan_critical: every delete and exec step (deletes, snapshot restore, rebuild, exec, console, file writes, changes that give root on the host) and acknowledge_unknown_route. Plans expire after 15 minutes and are used once. A step is refused at plan time when its object is missing, already in the wanted state, or needs a switch this server does not have (INCUS_MCP_WRITE for create and change, INCUS_MCP_DELETE for delete and snapshot-restore, INCUS_MCP_EXEC for exec). A change that gives root on the host (raw.* keys, a privileged container, host devices or host-path disks, such a profile, trusting a certificate) shows host_access, counts as exec and needs both INCUS_MCP_WRITE and INCUS_MCP_EXEC.
+const planHead = `Plans changes to Incus without making them. Returns a plan_id, every step with what it would change, and an expect text such as "0 create, 1 change, 0 delete, 0 exec". `
+
+const planDesc = planHead + `Nothing is written until incus_apply is called with that plan_id and expect. Hard stops are refused here and need incus_plan_critical: every delete and exec step (deletes, snapshot restore, rebuild, exec, console, file writes, changes that give root on the host) and acknowledge_unknown_route. ` + planBody
+
+const planBody = `Plans expire after 15 minutes and are used once. A step is refused at plan time when its object is missing, already in the wanted state, or needs a switch this server does not have (INCUS_MCP_WRITE for create and change, INCUS_MCP_DELETE for delete and snapshot-restore, INCUS_MCP_EXEC for exec). A change that gives root on the host (raw.* keys, a privileged container, host devices or host-path disks, such a profile, trusting a certificate) shows host_access, counts as exec and needs both INCUS_MCP_WRITE and INCUS_MCP_EXEC.
 
 Ops:
 `
 
-const criticalPlanDesc = `HARD STOPS: use only when the owner asked for this exact change. Plans like incus_plan and also accepts every delete and exec step and acknowledge_unknown_route. Its plans are applied only by incus_apply_critical. `
+const criticalPlanDesc = `HARD STOPS: use only when the owner asked for this exact change. Takes everything incus_plan does, and also every delete and exec step and acknowledge_unknown_route. ` + planHead + `Nothing is written until incus_apply_critical is called with that plan_id and expect; incus_apply refuses these plans. ` + planBody
 
 const criticalApplyDesc = `Applies a plan from incus_plan_critical, the same way incus_apply does; refuses a plan from incus_plan.`
 
@@ -119,7 +123,7 @@ func registerChanges(s *mcp.Server, d *Deps) {
 	}{
 		{false, "incus_plan", "incus_apply", planDesc, applyDesc,
 			&mcp.ToolAnnotations{Title: "Plan changes", ReadOnlyHint: true, OpenWorldHint: ptr(false)}},
-		{true, "incus_plan_critical", "incus_apply_critical", criticalPlanDesc + planDesc, criticalApplyDesc,
+		{true, "incus_plan_critical", "incus_apply_critical", criticalPlanDesc, criticalApplyDesc,
 			&mcp.ToolAnnotations{Title: "Plan hard stops", DestructiveHint: ptr(true), OpenWorldHint: ptr(false)}},
 	} {
 		mcp.AddTool(s, &mcp.Tool{
