@@ -26,3 +26,7 @@ Out of scope:
 ## Limiting what the server can reach
 
 The switches limit what the server will do. To limit what its certificate can do whatever the server does, trust it as a restricted client: `incus config trust add-certificate --restricted --projects=<projects> incus-mcp.crt`. Incus then refuses anything outside those projects.
+
+## Local files pushed into instances
+
+`files-push` with `source` only reads files inside `INCUS_MCP_SOURCE_DIR` (default: `files/` in the state directory), after resolving symlinks. Keep the client key, certificates and anything secret out of that directory.

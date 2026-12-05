@@ -83,13 +83,8 @@ func buildFilesPush(d *Deps, in opIn) (*step, error) {
 	case hasRaw:
 		changes["content"] = contentInfo(raw)
 	case in.Source != "":
-		if src, err = filepath.Abs(in.Source); err != nil {
+		if src, err = resolveSource(d.Cfg.SourceDir, d.Cfg.StateDir, in.Source); err != nil {
 			return nil, err
-		}
-		if d.Cfg.ClientKey != "" {
-			if key, err := filepath.Abs(d.Cfg.ClientKey); err == nil && key == src {
-				return nil, errors.New("source is this server's client key; it is never pushed")
-			}
 		}
 		fi, err := os.Stat(src)
 		if err != nil {
@@ -143,4 +138,34 @@ func buildFilesPush(d *Deps, in opIn) (*step, error) {
 			return map[string]any{"instance": in.Name, "path": in.Path, "type": ftype}, nil
 		},
 	}, nil
+}
+
+// resolveSource returns the real path of a files-push source after checking it lies inside the
+// source directory (INCUS_MCP_SOURCE_DIR, default <state>/files). Symlinks are resolved first, so
+// a link out of the directory, to the client key or to anything else, is refused.
+func resolveSource(sourceDir, stateDir, source string) (string, error) {
+	if sourceDir == "" && stateDir != "" {
+		sourceDir = filepath.Join(stateDir, "files")
+	}
+	if sourceDir == "" {
+		return "", errors.New("source needs INCUS_MCP_SOURCE_DIR (or a state directory) to be set")
+	}
+	root, err := filepath.EvalSymlinks(sourceDir)
+	if err != nil {
+		return "", fmt.Errorf("source directory %s: %w", sourceDir, err)
+	}
+	if root, err = filepath.Abs(root); err != nil {
+		return "", err
+	}
+	src, err := filepath.Abs(source)
+	if err != nil {
+		return "", err
+	}
+	if src, err = filepath.EvalSymlinks(src); err != nil {
+		return "", fmt.Errorf("source: %w", err)
+	}
+	if rel, err := filepath.Rel(root, src); err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		return "", fmt.Errorf("source must be inside %s (INCUS_MCP_SOURCE_DIR); the client key and other local files are never pushed", root)
+	}
+	return src, nil
 }

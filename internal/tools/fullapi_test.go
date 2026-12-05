@@ -216,7 +216,11 @@ func TestFilesPush(t *testing.T) {
 	if e := planErr(t, writeOnly, map[string]any{"op": "files-push", "name": "web", "path": "/tmp/a", "content": "x"}); !strings.Contains(e, "INCUS_MCP_EXEC") {
 		t.Fatalf("files-push without exec: %s", e)
 	}
-	cs, _ := changeSession(t, f, false, false, true)
+	cs, auditLog := changeSession(t, f, false, false, true)
+	srcDir := filepath.Join(filepath.Dir(auditLog), "files")
+	if err := os.MkdirAll(srcDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
 
 	for _, c := range []struct {
 		op   map[string]any
@@ -264,7 +268,7 @@ func TestFilesPush(t *testing.T) {
 	}
 
 	// A local source is pinned by its hash at plan time.
-	src := filepath.Join(t.TempDir(), "payload.sh")
+	src := filepath.Join(srcDir, "payload.sh")
 	if err := os.WriteFile(src, []byte("#!/bin/sh\necho hi\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -279,6 +283,20 @@ func TestFilesPush(t *testing.T) {
 	out := apply(t, cs, p)
 	if out["ok"] != false || !strings.Contains(out["failed"].(map[string]any)["error"].(string), "changed after the plan") {
 		t.Fatalf("changed source: %v", out)
+	}
+	// Files outside the source directory, and links out of it, are refused.
+	key := filepath.Join(t.TempDir(), "client.key")
+	if err := os.WriteFile(key, []byte("not a real key"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(srcDir, "link")
+	if err := os.Symlink(key, link); err != nil {
+		t.Fatal(err)
+	}
+	for _, s := range []string{key, link} {
+		if e := planErr(t, cs, map[string]any{"op": "files-push", "name": "web", "path": "/x", "source": s}); !strings.Contains(e, "must be inside") {
+			t.Fatalf("source %s: %s", s, e)
+		}
 	}
 	if e := planErr(t, cs, map[string]any{"op": "files-push", "name": "web", "path": "/x", "source": filepath.Dir(src)}); !strings.Contains(e, "not a regular file") {
 		t.Fatalf("directory as source: %s", e)

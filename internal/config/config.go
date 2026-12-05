@@ -34,7 +34,8 @@ type Config struct {
 	Delete bool   // apply may delete things
 	Exec   bool   // apply may run commands inside instances
 
-	StateDir string // audit log
+	StateDir  string // audit log
+	SourceDir string // files-push `source` must resolve inside this directory; default <StateDir>/files
 
 	HTTP         bool
 	HTTPAddr     string
@@ -53,6 +54,7 @@ func FromEnv(getenv func(string) string) (*Config, error) {
 		Project:    orDefault(getenv("INCUS_MCP_PROJECT"), "default"),
 		Tools:      orDefault(getenv("INCUS_MCP_TOOLS"), ToolsRead),
 		StateDir:   getenv("INCUS_MCP_STATE_DIR"),
+		SourceDir:  getenv("INCUS_MCP_SOURCE_DIR"),
 		HTTPAddr:   orDefault(getenv("INCUS_MCP_HTTP_ADDR"), "127.0.0.1:8000"),
 		HTTPToken:  getenv("INCUS_MCP_HTTP_TOKEN"),
 	}
@@ -102,6 +104,9 @@ func FromEnv(getenv func(string) string) (*Config, error) {
 			return nil, fmt.Errorf("no INCUS_MCP_STATE_DIR and no user config dir: %w", err)
 		}
 		c.StateDir = filepath.Join(dir, "incus-mcp")
+	}
+	if c.SourceDir == "" {
+		c.SourceDir = filepath.Join(c.StateDir, "files")
 	}
 
 	if c.HTTP {
