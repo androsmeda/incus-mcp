@@ -86,10 +86,14 @@ func addOp(name, doc string, b builder) {
 	opDocs = append(opDocs, "- "+name+": "+doc)
 }
 
-const planDesc = `Plans changes to Incus without making them. Returns a plan_id, every step with what it would change, and an expect text such as "0 create, 1 change, 0 delete, 0 exec". Nothing is written until incus_apply is called with that plan_id and expect. Plans expire after 15 minutes and are used once. A step is refused at plan time when its object is missing, already in the wanted state, or needs a switch this server does not have (INCUS_MCP_WRITE for create and change, INCUS_MCP_DELETE for delete and snapshot-restore, INCUS_MCP_EXEC for exec). A change that gives root on the host (raw.* keys, a privileged container, host devices or host-path disks, such a profile, trusting a certificate) shows host_access, counts as exec and needs both INCUS_MCP_WRITE and INCUS_MCP_EXEC.
+const planDesc = `Plans changes to Incus without making them. Returns a plan_id, every step with what it would change, and an expect text such as "0 create, 1 change, 0 delete, 0 exec". Nothing is written until incus_apply is called with that plan_id and expect. Hard stops are refused here and need incus_plan_critical: every delete and exec step (deletes, snapshot restore, rebuild, exec, console, file writes, changes that give root on the host) and acknowledge_unknown_route. Plans expire after 15 minutes and are used once. A step is refused at plan time when its object is missing, already in the wanted state, or needs a switch this server does not have (INCUS_MCP_WRITE for create and change, INCUS_MCP_DELETE for delete and snapshot-restore, INCUS_MCP_EXEC for exec). A change that gives root on the host (raw.* keys, a privileged container, host devices or host-path disks, such a profile, trusting a certificate) shows host_access, counts as exec and needs both INCUS_MCP_WRITE and INCUS_MCP_EXEC.
 
 Ops:
 `
+
+const criticalPlanDesc = `HARD STOPS: use only when the owner asked for this exact change. Plans like incus_plan and also accepts every delete and exec step and acknowledge_unknown_route. Its plans are applied only by incus_apply_critical. `
+
+const criticalApplyDesc = `Applies a plan from incus_plan_critical, the same way incus_apply does; refuses a plan from incus_plan.`
 
 const applyDesc = `Applies a plan from incus_plan. Send its plan_id and its expect text unchanged. Steps run in order; each uses the ETag Incus gave at plan time, so a step whose object changed since the plan is refused by Incus, and the apply stops there. Writes are read back and checked. The answer lists each step's result, and which steps did not run. Every step is written to the audit log.`
 
@@ -106,27 +110,44 @@ func registerChanges(s *mcp.Server, d *Deps) {
 	in.Properties["ops"].MaxItems = ptr(maxSteps)
 	in.Properties["ops"].MinItems = ptr(1)
 
-	mcp.AddTool(s, &mcp.Tool{
-		Name:        "incus_plan",
-		Description: planDesc + strings.Join(opDocs, "\n"),
-		InputSchema: in,
-		Annotations: &mcp.ToolAnnotations{Title: "Plan changes", ReadOnlyHint: true, OpenWorldHint: ptr(false)},
-	}, func(_ context.Context, _ *mcp.CallToolRequest, in planIn) (*mcp.CallToolResult, any, error) {
-		out, err := d.plan(in)
-		return nil, out, err
-	})
-
-	mcp.AddTool(s, &mcp.Tool{
-		Name:        "incus_apply",
-		Description: applyDesc,
-		Annotations: &mcp.ToolAnnotations{Title: "Apply a plan", DestructiveHint: ptr(true), OpenWorldHint: ptr(false)},
-	}, func(ctx context.Context, _ *mcp.CallToolRequest, in applyIn) (*mcp.CallToolResult, any, error) {
-		out, err := d.apply(ctx, in)
-		return nil, out, err
-	})
+	// Two tiers: the gateway gives the critical pair only to its own virtual server, because a virtual
+	// server picks tools, not arguments.
+	for _, t := range []struct {
+		critical                       bool
+		plan, apply, planDoc, applyDoc string
+		planAnn                        *mcp.ToolAnnotations
+	}{
+		{false, "incus_plan", "incus_apply", planDesc, applyDesc,
+			&mcp.ToolAnnotations{Title: "Plan changes", ReadOnlyHint: true, OpenWorldHint: ptr(false)}},
+		{true, "incus_plan_critical", "incus_apply_critical", criticalPlanDesc + planDesc, criticalApplyDesc,
+			&mcp.ToolAnnotations{Title: "Plan hard stops", DestructiveHint: ptr(true), OpenWorldHint: ptr(false)}},
+	} {
+		mcp.AddTool(s, &mcp.Tool{
+			Name:        t.plan,
+			Description: t.planDoc + strings.Join(opDocs, "\n"),
+			InputSchema: in,
+			Annotations: t.planAnn,
+		}, func(_ context.Context, _ *mcp.CallToolRequest, in planIn) (*mcp.CallToolResult, any, error) {
+			out, err := d.plan(in, t.critical)
+			return nil, out, err
+		})
+		mcp.AddTool(s, &mcp.Tool{
+			Name:        t.apply,
+			Description: t.applyDoc,
+			Annotations: &mcp.ToolAnnotations{Title: "Apply a plan", DestructiveHint: ptr(true), OpenWorldHint: ptr(false)},
+		}, func(ctx context.Context, _ *mcp.CallToolRequest, in applyIn) (*mcp.CallToolResult, any, error) {
+			out, err := d.apply(ctx, in, t.critical)
+			return nil, out, err
+		})
+	}
 }
 
-func (d *Deps) plan(in planIn) (any, error) {
+// hardStop is incus_plan's refusal of a step only incus_plan_critical may plan.
+func hardStop(why string) error {
+	return fmt.Errorf("hard stop: use incus_plan_critical (%s); only the owner decides this", why)
+}
+
+func (d *Deps) plan(in planIn, critical bool) (any, error) {
 	if len(in.Ops) == 0 {
 		return nil, errors.New("ops is empty")
 	}
@@ -139,6 +160,9 @@ func (d *Deps) plan(in planIn) (any, error) {
 		if !ok {
 			return nil, fmt.Errorf("op %d: unknown op %q", i+1, op.Op)
 		}
+		if op.AckUnknown && !critical {
+			return nil, fmt.Errorf("op %d (%s %s): %w", i+1, op.Op, op.Name, hardStop("acknowledge_unknown_route"))
+		}
 		if strings.TrimSpace(op.Project) == "" {
 			op.Project = d.Cfg.Project
 		}
@@ -150,13 +174,16 @@ func (d *Deps) plan(in planIn) (any, error) {
 		if st.Host != "" {
 			st.Kind = kindExec // counted as exec, so the expect text shows it
 		}
+		if !critical && (st.Kind == kindDelete || st.Kind == kindExec) {
+			return nil, fmt.Errorf("op %d (%s %s): %w", i+1, op.Op, op.Name, hardStop("a "+st.Kind+" step"))
+		}
 		if err := d.allowed(st); err != nil {
 			return nil, fmt.Errorf("op %d (%s %s): %w", i+1, op.Op, op.Name, err)
 		}
 		steps = append(steps, st)
 	}
-	pl := d.plans.put(steps)
-	if err := d.Audit.Write("plan", map[string]any{"plan_id": pl.ID, "expect": pl.Expect, "steps": steps}); err != nil {
+	pl := d.plans.put(steps, critical)
+	if err := d.Audit.Write("plan", map[string]any{"plan_id": pl.ID, "expect": pl.Expect, "critical": critical, "steps": steps}); err != nil {
 		return nil, err
 	}
 	return map[string]any{
@@ -164,7 +191,7 @@ func (d *Deps) plan(in planIn) (any, error) {
 		"expect":  pl.Expect,
 		"expires": pl.Expires.UTC().Format(time.RFC3339),
 		"steps":   steps,
-		"next":    "Review the steps. To make the changes, call incus_apply with this plan_id and expect.",
+		"next":    "Review the steps. To make the changes, call " + map[bool]string{false: "incus_apply", true: "incus_apply_critical"}[critical] + " with this plan_id and expect.",
 	}, nil
 }
 
@@ -191,8 +218,8 @@ func (d *Deps) allowed(st *step) error {
 	return nil
 }
 
-func (d *Deps) apply(ctx context.Context, in applyIn) (any, error) {
-	pl, err := d.plans.take(in.PlanID, in.Expect)
+func (d *Deps) apply(ctx context.Context, in applyIn, critical bool) (any, error) {
+	pl, err := d.plans.take(in.PlanID, in.Expect, critical)
 	if err != nil {
 		return nil, err
 	}
