@@ -60,7 +60,7 @@ Every plan and every applied step is appended to `audit.jsonl` in the state dire
 
 `incus_get` and the `api` op check the method and path against the Incus REST spec bundled with the build. Incus ignores what it does not know and still answers, so a mistyped path is refused here and never reaches the server. A route newer than the bundled spec goes through only with `acknowledge_unknown_route=true`. The answer or plan then carries a warning, and an `api` call on such a route counts as a delete, or as exec when its path names `exec`, `console`, `files`, `sftp` or `metadata`. A path that leaves `/1.0` or has `..` in it is refused either way.
 
-A push from a local file (`source`) records the file's size and SHA-256 in the plan, and the apply refuses to send it if the file changed since. The server's own client key is never accepted as a source.
+A push from a local file (`source`) records the file's size and SHA-256 in the plan, and the apply refuses to send it if the file changed since. `source` must resolve (symlinks followed) inside `INCUS_MCP_SOURCE_DIR`, which defaults to `files/` in the state directory, so the client key and other local files cannot be pushed.
 
 ## Text from inside instances
 
@@ -118,6 +118,7 @@ At start it checks that Incus trusts it. Incus answers untrusted clients too, so
 | `INCUS_MCP_PROJECT` | `default` | Project for tools called without one |
 | `INCUS_MCP_TOOLS` | `read` | `read`, or `all` for plan and apply |
 | `INCUS_MCP_WRITE`, `INCUS_MCP_DELETE`, `INCUS_MCP_EXEC` | off | What an apply may do, see above |
+| `INCUS_MCP_SOURCE_DIR` | `<state dir>/files` | Directory a `files-push` `source` must be inside (symlinks resolved) |
 | `INCUS_MCP_STATE_DIR` | user config dir `/incus-mcp` | Where `audit.jsonl` goes, and saved answers and exec output (`files/`) |
 | `INCUS_MCP_TRANSPORT` | `stdio` | `stdio` or `http` |
 | `INCUS_MCP_HTTP_ADDR` | `127.0.0.1:8000` | HTTP listen address |
