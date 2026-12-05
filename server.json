@@ -64,7 +64,7 @@
         },
         {
           "name": "INCUS_MCP_TOOLS",
-          "description": "read for the read tools only, all to add incus_plan and incus_apply",
+          "description": "read for the read tools only, all to add incus_plan and incus_apply and their critical pair",
           "default": "read",
           "choices": ["read", "all"]
         },

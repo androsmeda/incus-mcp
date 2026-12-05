@@ -22,10 +22,11 @@ Reads are always on. Each is annotated read-only and closed-world.
 
 Config values whose key looks like a secret (password, secret, token, private key, API key) come back as `<hidden>` in every answer, the audit log included.
 
-With `INCUS_MCP_TOOLS=all` two more tools appear:
+With `INCUS_MCP_TOOLS=all` four more tools appear:
 
 - `incus_plan` takes a list of ops and writes nothing. It checks each op against the live server and returns the steps, what each would change (config keys before and after), and an expect text such as `0 create, 1 change, 0 delete, 0 exec`.
 - `incus_apply(plan_id, expect)` runs the plan once.
+- `incus_plan_critical` and `incus_apply_critical` do the same for the hard stops, which `incus_plan` refuses: every step that counts as delete or exec (deletes, snapshot restore, rebuild, exec, console, file writes, and changes that give root on the host) and `acknowledge_unknown_route`. Each apply tool runs only plans made by its own plan tool. Behind a gateway, give the critical pair only to the clients that may make those changes: a gateway picks tools, not arguments. The switches below still apply to both pairs.
 
 The ops:
 
@@ -130,7 +131,7 @@ claude mcp add incus -- incus-mcp
 claude mcp add incus -e INCUS_MCP_TOOLS=all -e INCUS_MCP_WRITE=1 -- incus-mcp
 ```
 
-The first is read-only. The second adds plan and apply, with creates and changes allowed. Unless you have allowed the tool in your settings, Claude Code asks before each call to `incus_apply`.
+The first is read-only. The second adds plan and apply, with creates and changes allowed. Unless you have allowed the tool in your settings, Claude Code asks before each call to `incus_apply` or `incus_apply_critical`.
 
 ## Over HTTP, behind a gateway
 

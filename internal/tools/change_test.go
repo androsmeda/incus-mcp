@@ -43,13 +43,15 @@ func changeSession(t *testing.T, f *fake.Incus, write, del, exec bool) (*mcp.Cli
 	return cs, filepath.Join(dir, "audit.jsonl")
 }
 
+// planOps, planErr and apply use the critical pair, which accepts every op; tiers_test.go checks
+// what incus_plan refuses.
 func planOps(t *testing.T, cs *mcp.ClientSession, ops ...map[string]any) map[string]any {
 	t.Helper()
 	list := make([]any, len(ops))
 	for i, o := range ops {
 		list[i] = o
 	}
-	return call(t, cs, "incus_plan", map[string]any{"ops": list}, false)
+	return call(t, cs, "incus_plan_critical", map[string]any{"ops": list}, false)
 }
 
 func planErr(t *testing.T, cs *mcp.ClientSession, ops ...map[string]any) string {
@@ -58,12 +60,12 @@ func planErr(t *testing.T, cs *mcp.ClientSession, ops ...map[string]any) string 
 	for i, o := range ops {
 		list[i] = o
 	}
-	return call(t, cs, "incus_plan", map[string]any{"ops": list}, true)["error"].(string)
+	return call(t, cs, "incus_plan_critical", map[string]any{"ops": list}, true)["error"].(string)
 }
 
 func apply(t *testing.T, cs *mcp.ClientSession, p map[string]any) map[string]any {
 	t.Helper()
-	return call(t, cs, "incus_apply", map[string]any{"plan_id": p["plan_id"], "expect": p["expect"]}, false)
+	return call(t, cs, "incus_apply_critical", map[string]any{"plan_id": p["plan_id"], "expect": p["expect"]}, false)
 }
 
 func TestChangeToolsOnlyInAllMode(t *testing.T) {
@@ -117,7 +119,7 @@ func TestUpdatePlanApplyOnce(t *testing.T) {
 		t.Fatal("plan must not write")
 	}
 
-	bad := call(t, cs, "incus_apply", map[string]any{"plan_id": p["plan_id"], "expect": "0 create, 2 change, 0 delete, 0 exec"}, true)
+	bad := call(t, cs, "incus_apply_critical", map[string]any{"plan_id": p["plan_id"], "expect": "0 create, 2 change, 0 delete, 0 exec"}, true)
 	if !strings.Contains(bad["error"].(string), "does not match") {
 		t.Fatalf("wrong expect: %v", bad)
 	}
@@ -134,7 +136,7 @@ func TestUpdatePlanApplyOnce(t *testing.T) {
 		t.Fatal("unset key still there")
 	}
 
-	again := call(t, cs, "incus_apply", map[string]any{"plan_id": p["plan_id"], "expect": p["expect"]}, true)
+	again := call(t, cs, "incus_apply_critical", map[string]any{"plan_id": p["plan_id"], "expect": p["expect"]}, true)
 	if !strings.Contains(again["error"].(string), "unknown, already applied") {
 		t.Fatalf("second apply: %v", again)
 	}

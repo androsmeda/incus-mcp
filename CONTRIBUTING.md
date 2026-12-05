@@ -20,7 +20,7 @@ Issues and pull requests are welcome. Before adding a dependency, open an issue:
 - `internal/serve`: stdio, or stateless streamable HTTP behind a bearer token and a Host allow-list.
 - `internal/tools`:
   - `read.go`: the read tools
-  - `plan.go`, `change.go`: the plan store, `incus_plan`, `incus_apply` and the step kinds
+  - `plan.go`, `change.go`: the plan store, `incus_plan`, `incus_apply`, their critical pair and the step kinds
   - `ops_instance.go`: instance, snapshot and exec steps
   - `ops_objects.go`: profile, network, volume and project steps
   - `ops_files.go`: the `files-push` step

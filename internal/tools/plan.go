@@ -41,10 +41,11 @@ type step struct {
 }
 
 type plan struct {
-	ID      string
-	Steps   []*step
-	Expect  string
-	Expires time.Time
+	ID       string
+	Steps    []*step
+	Expect   string
+	Expires  time.Time
+	Critical bool // made by incus_plan_critical; only incus_apply_critical applies it
 }
 
 // expectText counts the steps by kind, e.g. "1 create, 2 change, 0 delete, 0 exec". The caller
@@ -66,10 +67,10 @@ type plans struct {
 
 func newPlans() *plans { return &plans{m: map[string]*plan{}, now: time.Now} }
 
-func (p *plans) put(steps []*step) *plan {
+func (p *plans) put(steps []*step, critical bool) *plan {
 	b := make([]byte, 12)
 	_, _ = rand.Read(b)
-	pl := &plan{ID: "p-" + hex.EncodeToString(b), Steps: steps, Expect: expectText(steps), Expires: p.now().Add(planTTL)}
+	pl := &plan{ID: "p-" + hex.EncodeToString(b), Steps: steps, Expect: expectText(steps), Expires: p.now().Add(planTTL), Critical: critical}
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	for id, old := range p.m {
@@ -81,9 +82,9 @@ func (p *plans) put(steps []*step) *plan {
 	return pl
 }
 
-// take removes and returns the plan if it exists, has not expired and expect matches. A wrong
-// expect leaves the plan in place.
-func (p *plans) take(id, expect string) (*plan, error) {
+// take removes and returns the plan if it exists, has not expired, expect matches and it is of the
+// caller's tier. A wrong expect or tier leaves the plan in place.
+func (p *plans) take(id, expect string, critical bool) (*plan, error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	pl, ok := p.m[strings.TrimSpace(id)]
@@ -93,6 +94,12 @@ func (p *plans) take(id, expect string) (*plan, error) {
 	if p.now().After(pl.Expires) {
 		delete(p.m, pl.ID)
 		return nil, fmt.Errorf("plan %s expired at %s. Make a new plan with incus_plan", pl.ID, pl.Expires.UTC().Format(time.RFC3339))
+	}
+	if pl.Critical != critical {
+		if pl.Critical {
+			return nil, fmt.Errorf("plan %s was made by incus_plan_critical; apply it with incus_apply_critical", pl.ID)
+		}
+		return nil, fmt.Errorf("plan %s was made by incus_plan; apply it with incus_apply", pl.ID)
 	}
 	if strings.TrimSpace(expect) != pl.Expect {
 		return nil, fmt.Errorf("expect %q does not match the plan's %q. Send the plan's expect text unchanged", expect, pl.Expect)
