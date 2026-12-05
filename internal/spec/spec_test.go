@@ -1,6 +1,7 @@
 package spec
 
 import (
+	"errors"
 	"strings"
 	"testing"
 )
@@ -33,6 +34,17 @@ func TestMatch(t *testing.T) {
 		m, p, _ := strings.Cut(in, " ")
 		if _, err := Match(m, p); err == nil || !strings.Contains(err.Error(), want) {
 			t.Errorf("%s: got %v, want an error containing %q", in, err, want)
+		}
+	}
+	for in, unknown := range map[string]bool{
+		"GET /1.0/instancez":          true,
+		"PATCH /1.0/instances":        true,
+		"GET /2.0/instances":          false,
+		"GET /1.0/instances/../certs": false,
+	} {
+		m, p, _ := strings.Cut(in, " ")
+		if _, err := Match(m, p); errors.Is(err, ErrUnknown) != unknown {
+			t.Errorf("%s: ErrUnknown is %v, want %v (%v)", in, !unknown, unknown, err)
 		}
 	}
 	if Version() != "v7.7.0" {

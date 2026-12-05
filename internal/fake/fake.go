@@ -35,6 +35,11 @@ type Incus struct {
 	Projects   []api.Project
 	Warnings   []api.Warning
 	Logs       map[string]map[string]string // instance -> file -> content
+	Console    map[string]string            // instance -> console log
+	Files      map[string]*File             // "instance:path" -> file, for GET and POST .../files
+	Metrics    string                       // GET /1.0/metrics, as text
+	Extra      map[string]any               // path -> metadata for a GET the fake does not otherwise know
+	Events     []map[string]any             // sent to each /1.0/events listener, filtered by type
 	Requests   []string                     // "METHOD /path?query", in order
 	Operations map[string]*api.Operation
 
@@ -62,6 +67,10 @@ func New(t *testing.T) *Incus {
 		Pools:      map[string]*api.StoragePool{},
 		Volumes:    map[string][]api.StorageVolume{},
 		Logs:       map[string]map[string]string{},
+		Console:    map[string]string{},
+		Files:      map[string]*File{},
+		Extra:      map[string]any{},
+		Metrics:    "# HELP incus_cpu_seconds_total CPU time used.\nincus_cpu_seconds_total{name=\"web\",project=\"default\"} 1.5\n",
 		Operations: map[string]*api.Operation{},
 		Projects:   []api.Project{{Name: "default"}},
 	}
@@ -140,9 +149,13 @@ func (f *Incus) serve(w http.ResponseWriter, r *http.Request) {
 	f.Requests = append(f.Requests, r.Method+" "+r.URL.RequestURI())
 	f.mu.Unlock()
 
-	// Operations block (wait, websockets), so they are served without the state lock.
+	// Operations and events block (wait, websockets), so they are served without the state lock.
 	if strings.HasPrefix(r.URL.Path, "/1.0/operations/") {
 		f.serveOperation(w, r)
+		return
+	}
+	if r.URL.Path == "/1.0/events" {
+		f.serveEvents(w, r)
 		return
 	}
 
@@ -261,7 +274,14 @@ func (f *Incus) serve(w http.ResponseWriter, r *http.Request) {
 		f.sync(w, ops, "")
 	case path == "/1.0/warnings":
 		f.sync(w, f.Warnings, "")
+	case path == "/1.0/metrics" && r.Method == http.MethodGet:
+		w.Header().Set("Content-Type", "text/plain; version=0.0.4")
+		_, _ = w.Write([]byte(f.Metrics))
 	default:
+		if v, ok := f.Extra[path]; ok && r.Method == http.MethodGet {
+			f.sync(w, v, "")
+			return
+		}
 		f.fail(w, http.StatusNotFound, "not found")
 	}
 }

@@ -1,13 +1,21 @@
 package tools
 
 import (
+	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"net/http"
 	"net/url"
+	"os"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	incus "github.com/lxc/incus/v7/client"
 	"github.com/lxc/incus/v7/shared/api"
@@ -16,47 +24,234 @@ import (
 	"github.com/androsmeda/incus-mcp/internal/spec"
 )
 
+// rawCap is the most a tool answer carries: a JSON answer or text over it comes in pages.
 const rawCap = 256 << 10
 
+// jsonMax is the largest JSON answer incus_get decodes; larger ones need save=true.
+const jsonMax = 64 << 20
+
 func init() {
-	addOp("api", "any other write to the Incus REST API: method (POST, PUT, PATCH or DELETE), path (e.g. /1.0/profiles/web/...) and body. The method and path are checked against the Incus REST spec. A PUT or PATCH shows the object before the change and sends its ETag. Kinds: DELETE, a restore and a rebuild count as delete; exec, console, file writes and instance metadata or templates as exec; everything else as change.", buildAPI)
+	addOp("api", "any other write to the Incus REST API: method (POST, PUT, PATCH or DELETE), path (e.g. /1.0/profiles/web/...) and either body (JSON) or a raw body as content (text) or content_base64, with optional headers (e.g. X-Incus-uid, X-Incus-mode, X-Incus-type, X-Incus-write for a file push). The method and path are checked against the Incus REST spec; a route newer than the bundled spec needs acknowledge_unknown_route=true and then counts as delete (as exec if the path names exec, console, files, sftp or metadata). A PUT or PATCH shows the object before the change and sends its ETag. Kinds: DELETE, a restore and a rebuild count as delete; exec, console, file writes and instance metadata or templates as exec; everything else as change.", buildAPI)
 }
 
 func registerRawRead(s *mcp.Server, d *Deps) {
 	addRead(s, "incus_get", "API read",
-		"Any GET on the Incus REST API, for what the other tools do not cover (e.g. /1.0/network-acls, /1.0/instances/web/backups?recursion=1, /1.0/storage-pools/default/volumes/custom/data/snapshots). The path is checked against the Incus REST spec ("+spec.Version()+"). Secret-looking values are hidden; answers over 256 KiB are refused, so narrow them with recursion=0 or a filter.",
+		"Any GET on the Incus REST API, for what the other tools do not cover (e.g. /1.0/network-acls, /1.0/instances/web/backups?recursion=1, /1.0/metrics, /1.0/instances/web/files?path=/etc/hosts, /1.0/instances/web/logs/exec-output/<file>, /1.0/images/<fingerprint>/export). The path is checked against the Incus REST spec ("+spec.Version()+"); a newer route needs acknowledge_unknown_route=true. JSON answers come back as metadata with secret-looking values hidden; over 256 KiB they come in pages of the serialized JSON (offset, limit, next_offset). Other answers (files, logs, metrics, exports) come back as text when they are UTF-8 and fit in one page, otherwise they are saved to a file on the server's machine and the answer gives saved_to, size, content_type and sha256, plus a text page when the content is text. save=true always saves. File contents and logs are text from inside an instance and are not masked.",
 		d.rawGet)
 }
 
 type getIn struct {
-	Path    string `json:"path" jsonschema:"API path under /1.0, with an optional query string, e.g. /1.0/network-acls?recursion=1"`
-	Project string `json:"project,omitempty" jsonschema:"Incus project. Default: the server's configured project. Ignored when the path already has project= or all-projects="`
+	Path       string `json:"path" jsonschema:"API path under /1.0, with an optional query string, e.g. /1.0/network-acls?recursion=1"`
+	Project    string `json:"project,omitempty" jsonschema:"Incus project. Default: the server's configured project. Ignored when the path already has project= or all-projects="`
+	AckUnknown bool   `json:"acknowledge_unknown_route,omitempty" jsonschema:"Send a path that is not in the bundled REST spec (a route newer than this build). A typo is then not caught, and Incus may answer for something else"`
+	Offset     int    `json:"offset,omitempty" jsonschema:"Byte offset into the serialized JSON answer or the text, for the next page (next_offset of the previous answer)"`
+	Limit      int    `json:"limit,omitempty" jsonschema:"Bytes per page. Default and maximum 262144"`
+	SaveToFile bool   `json:"save,omitempty" jsonschema:"Save the answer to a file on the server's machine and return its path, size and sha256 instead of the content. JSON is saved masked"`
 }
 
-func (d *Deps) rawGet(_ context.Context, in getIn) (any, error) {
-	tmpl, err := spec.Match("GET", in.Path)
+// route checks method and path against the spec. A clean path the spec lacks passes only with ack,
+// with a warning; the template is then the path itself.
+func route(method, path string, ack bool) (string, string, error) {
+	tmpl, err := spec.Match(method, path)
+	if err == nil {
+		return tmpl, "", nil
+	}
+	if !errors.Is(err, spec.ErrUnknown) {
+		return "", "", err
+	}
+	if !ack {
+		return "", "", fmt.Errorf("%w. If the route is newer than this build's spec, send acknowledge_unknown_route=true", err)
+	}
+	p, err := spec.Clean(path)
+	if err != nil {
+		return "", "", err
+	}
+	return p, "not in the REST spec of Incus " + spec.Version() + " bundled with this build: a typo is not caught here, and Incus may ignore what it does not know", nil
+}
+
+func (d *Deps) rawGet(ctx context.Context, in getIn) (any, error) {
+	tmpl, warning, err := route("GET", in.Path, in.AckUnknown)
 	if err != nil {
 		return nil, err
+	}
+	limit := in.Limit
+	if limit <= 0 || limit > rawCap {
+		limit = rawCap
+	}
+	if in.Offset < 0 {
+		return nil, errors.New("offset must be 0 or more")
 	}
 	path, err := withProject(in.Path, in.Project, d.Cfg.Project)
 	if err != nil {
 		return nil, err
 	}
-	resp, etag, err := d.Srv.RawQuery("GET", path, nil, "")
+	info, err := d.Srv.GetConnectionInfo()
+	if err != nil {
+		return nil, err
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, strings.TrimSuffix(info.URL, "/")+path, nil)
+	if err != nil {
+		return nil, err
+	}
+	resp, err := d.Srv.DoHTTP(req)
 	if err != nil {
 		return nil, fail("GET "+in.Path, err)
 	}
+	defer resp.Body.Close()
+
+	out := map[string]any{"route": tmpl}
+	if warning != "" {
+		out["warning"] = warning
+	}
+	ct := resp.Header.Get("Content-Type")
+	if strings.HasPrefix(ct, "application/json") {
+		return d.jsonAnswer(resp, in, out, limit)
+	}
+	if resp.StatusCode >= 400 {
+		b, _ := io.ReadAll(io.LimitReader(resp.Body, 2048))
+		return nil, fail("GET "+in.Path, api.StatusErrorf(resp.StatusCode, "%s", strings.TrimSpace(string(b))))
+	}
+	return d.bodyAnswer(resp, in, out, limit)
+}
+
+// jsonAnswer decodes an Incus JSON answer and returns its masked metadata, paged if large.
+func (d *Deps) jsonAnswer(resp *http.Response, in getIn, out map[string]any, limit int) (any, error) {
+	var r api.Response
+	dec := json.NewDecoder(io.LimitReader(resp.Body, jsonMax))
+	if err := dec.Decode(&r); err != nil {
+		return nil, fmt.Errorf("GET %s: the JSON answer could not be read (over %d MiB, or not Incus's format): %w", in.Path, jsonMax>>20, err)
+	}
+	if r.Type == api.ErrorResponse {
+		code := r.Code
+		if code == 0 {
+			code = resp.StatusCode
+		}
+		return nil, fail("GET "+in.Path, api.StatusErrorf(code, "%s", r.Error))
+	}
 	var meta any
-	if len(resp.Metadata) > 0 {
-		if err := json.Unmarshal(resp.Metadata, &meta); err != nil {
+	if len(r.Metadata) > 0 {
+		if err := json.Unmarshal(r.Metadata, &meta); err != nil {
 			return nil, fmt.Errorf("GET %s: %w", in.Path, err)
 		}
 	}
 	meta = maskAny(meta)
-	if b, _ := json.Marshal(meta); len(b) > rawCap {
-		return nil, fmt.Errorf("the answer is %d KiB, over the 256 KiB limit; ask for less (recursion=0, a filter, or a narrower path)", len(b)>>10)
+	if e := resp.Header.Get("ETag"); e != "" {
+		out["etag"] = e
 	}
-	return map[string]any{"route": tmpl, "etag": etag, "metadata": meta}, nil
+	var buf bytes.Buffer
+	enc := json.NewEncoder(&buf)
+	enc.SetEscapeHTML(false)
+	if err := enc.Encode(meta); err != nil {
+		return nil, err
+	}
+	b := bytes.TrimSuffix(buf.Bytes(), []byte("\n"))
+	if in.SaveToFile {
+		sv, err := d.saveStream(bytes.NewReader(b), lastSegment(in.Path)+".json")
+		if err != nil {
+			return nil, err
+		}
+		out["file"], out["content_type"] = sv, "application/json"
+		return out, nil
+	}
+	if in.Offset == 0 && len(b) <= limit {
+		out["metadata"] = meta
+		return out, nil
+	}
+	if in.Offset >= len(b) {
+		return nil, fmt.Errorf("offset %d is past the end of the answer (%d bytes)", in.Offset, len(b))
+	}
+	text, next := page(b, in.Offset, limit)
+	out["total_bytes"], out["offset"], out["metadata_page"] = len(b), in.Offset, text
+	if next >= 0 {
+		out["next_offset"] = next
+	}
+	out["note"] = "metadata_page is part of the serialized JSON metadata; ask again with offset=next_offset for the rest. The object may change between pages."
+	return out, nil
+}
+
+// bodyAnswer returns a non-JSON answer as text when it is small UTF-8, otherwise saves it.
+func (d *Deps) bodyAnswer(resp *http.Response, in getIn, out map[string]any, limit int) (any, error) {
+	out["content_type"] = resp.Header.Get("Content-Type")
+	hdr := map[string]string{}
+	for k := range resp.Header {
+		if lk := strings.ToLower(k); strings.HasPrefix(lk, "x-incus-") || lk == "content-disposition" {
+			hdr[k] = resp.Header.Get(k)
+		}
+	}
+	if len(hdr) > 0 {
+		out["headers"] = hdr
+	}
+	hint := lastSegment(in.Path)
+	if u, err := url.Parse(in.Path); err == nil && u.Query().Get("path") != "" {
+		hint = lastSegment(u.Query().Get("path"))
+	}
+	head := make([]byte, limit+1)
+	n, err := io.ReadFull(resp.Body, head)
+	head = head[:n]
+	whole := errors.Is(err, io.ErrUnexpectedEOF) || errors.Is(err, io.EOF)
+	if err != nil && !whole {
+		return nil, fmt.Errorf("GET %s: %w", in.Path, err)
+	}
+	text := looksText(head)
+	if whole && text && !in.SaveToFile {
+		if in.Offset >= n && n > 0 {
+			return nil, fmt.Errorf("offset %d is past the end of the answer (%d bytes)", in.Offset, n)
+		}
+		out["size"] = n
+		if in.Offset == 0 {
+			out["text"] = string(head)
+			return out, nil
+		}
+		out["offset"], out["text"] = in.Offset, string(head[min(in.Offset, n):])
+		return out, nil
+	}
+	sv, err := d.saveStream(io.MultiReader(bytes.NewReader(head), resp.Body), hint)
+	if err != nil {
+		return nil, fmt.Errorf("GET %s: the answer is not small text, so it is saved to a file, and that failed: %w", in.Path, err)
+	}
+	out["file"] = sv
+	if !text || in.SaveToFile {
+		return out, nil
+	}
+	if int64(in.Offset) >= sv.Size {
+		return nil, fmt.Errorf("offset %d is past the end of the answer (%d bytes); it was saved anyway", in.Offset, sv.Size)
+	}
+	t, next, err := filePage(sv.Path, in.Offset, limit)
+	if err != nil {
+		return nil, err
+	}
+	out["offset"], out["text"] = in.Offset, t
+	if next >= 0 {
+		out["next_offset"] = next
+	}
+	return out, nil
+}
+
+// filePage reads one page of text from a saved file, cut at rune boundaries.
+func filePage(path string, offset, limit int) (string, int, error) {
+	f, err := os.Open(path) //nolint:gosec // G304: a file this server just saved
+	if err != nil {
+		return "", 0, err
+	}
+	defer f.Close()
+	buf := make([]byte, limit+utf8.UTFMax)
+	n, err := f.ReadAt(buf, int64(offset))
+	if err != nil && !errors.Is(err, io.EOF) {
+		return "", 0, err
+	}
+	t, next := page(buf[:n], 0, limit)
+	if next >= 0 {
+		next += offset
+	}
+	return t, next, nil
+}
+
+func lastSegment(p string) string {
+	if u, err := url.Parse(p); err == nil {
+		p = u.Path
+	}
+	p = strings.TrimRight(p, "/")
+	return p[strings.LastIndex(p, "/")+1:]
 }
 
 // withProject adds ?project= unless the path names a project already.
@@ -170,6 +365,70 @@ func stringList(v any) []string {
 	return out
 }
 
+// unknownKind classifies a write to a route the spec lacks: exec if the path names something
+// that runs or writes inside an instance, otherwise delete, the stricter of the rest.
+func unknownKind(method, path string) string {
+	if method != "DELETE" {
+		for _, seg := range strings.Split(path, "/") {
+			switch seg {
+			case "exec", "console", "files", "sftp", "metadata", "templates":
+				return kindExec
+			}
+		}
+	}
+	return kindDelete
+}
+
+// refusedHeaders are set by the client or this server, never by a raw call.
+var refusedHeaders = map[string]bool{
+	"Host": true, "Authorization": true, "Cookie": true, "Content-Length": true, "Transfer-Encoding": true,
+	"Connection": true, "Upgrade": true, "If-Match": true, "Proxy-Authorization": true, "Te": true, "Trailer": true,
+}
+
+func rawHeaders(in map[string]string) (http.Header, map[string]string, error) {
+	if len(in) == 0 {
+		return nil, nil, nil
+	}
+	h, shown := http.Header{}, map[string]string{}
+	for k, v := range in {
+		ck := http.CanonicalHeaderKey(strings.TrimSpace(k))
+		if ck == "" || strings.ContainsAny(ck, " :\r\n") || strings.ContainsAny(v, "\r\n") {
+			return nil, nil, fmt.Errorf("header %q is not a valid header", k)
+		}
+		if refusedHeaders[ck] {
+			return nil, nil, fmt.Errorf("header %s is set by the server, not by a raw call", ck)
+		}
+		h.Set(ck, v)
+		if secretKey.MatchString(ck) && v != "" {
+			v = hidden
+		}
+		shown[ck] = v
+	}
+	return h, shown, nil
+}
+
+// rawContent decodes content or content_base64. ok is false when neither is set.
+func rawContent(in opIn) ([]byte, bool, error) {
+	switch {
+	case in.Content != "" && in.ContentBase64 != "":
+		return nil, false, errors.New("send content or content_base64, not both")
+	case in.ContentBase64 != "":
+		b, err := base64.StdEncoding.DecodeString(in.ContentBase64)
+		if err != nil {
+			return nil, false, fmt.Errorf("content_base64: %w", err)
+		}
+		return b, true, nil
+	case in.Content != "":
+		return []byte(in.Content), true, nil
+	}
+	return nil, false, nil
+}
+
+func contentInfo(b []byte) map[string]any {
+	sum := sha256.Sum256(b)
+	return map[string]any{"bytes": len(b), "sha256": hex.EncodeToString(sum[:])}
+}
+
 func buildAPI(d *Deps, in opIn) (*step, error) {
 	method := strings.ToUpper(strings.TrimSpace(in.Method))
 	switch method {
@@ -179,7 +438,7 @@ func buildAPI(d *Deps, in opIn) (*step, error) {
 	default:
 		return nil, fmt.Errorf("method must be POST, PUT, PATCH or DELETE, got %q", in.Method)
 	}
-	tmpl, err := spec.Match(method, in.Path)
+	tmpl, warning, err := route(method, in.Path, in.AckUnknown)
 	if err != nil {
 		return nil, err
 	}
@@ -187,8 +446,27 @@ func buildAPI(d *Deps, in opIn) (*step, error) {
 	if err != nil {
 		return nil, err
 	}
+	headers, shownHeaders, err := rawHeaders(in.Headers)
+	if err != nil {
+		return nil, err
+	}
+	raw, hasRaw, err := rawContent(in)
+	if err != nil {
+		return nil, err
+	}
+	if hasRaw && in.Body != nil {
+		return nil, errors.New("send body (JSON) or a raw content, not both")
+	}
 	srv := d.Srv
-	changes := map[string]any{"method": method, "route": tmpl, "body": maskAny(in.Body)}
+	changes := map[string]any{"method": method, "route": tmpl}
+	if hasRaw {
+		changes["content"] = contentInfo(raw)
+	} else {
+		changes["body"] = maskAny(in.Body)
+	}
+	if shownHeaders != nil {
+		changes["headers"] = shownHeaders
+	}
 
 	etag := ""
 	if method == "PUT" || method == "PATCH" {
@@ -204,22 +482,30 @@ func buildAPI(d *Deps, in opIn) (*step, error) {
 		}
 	}
 	kind := rawKind(method, tmpl, in.Body)
+	if warning != "" {
+		kind = unknownKind(method, tmpl)
+	}
 	host, err := rawHost(srv, method, tmpl, path, in.Body, changes["before"])
 	if err != nil {
 		return nil, err
 	}
 	return &step{
-		Target: in.Path, Kind: kind, Changes: changes, Host: host,
+		Target: in.Path, Kind: kind, Changes: changes, Host: host, Warning: warning,
 		Summary: fmt.Sprintf("%s %s", method, in.Path),
 		run: func(ctx context.Context) (map[string]any, error) {
-			return rawWrite(ctx, srv, method, path, in.Body, etag)
+			body := in.Body
+			if hasRaw {
+				body = bytes.NewReader(raw)
+			}
+			return rawWrite(ctx, srv, method, path, body, etag, headers)
 		},
 	}, nil
 }
 
-// rawWrite sends a write and waits for its operation if Incus runs it in the background.
-func rawWrite(ctx context.Context, srv incus.InstanceServer, method, path string, body any, etag string) (map[string]any, error) {
-	resp, _, err := srv.RawQuery(method, path, body, etag)
+// rawWrite sends a write and waits for its operation if Incus runs it in the background. A body
+// that is an io.Reader goes as is (application/octet-stream unless headers say otherwise).
+func rawWrite(ctx context.Context, srv incus.InstanceServer, method, path string, body any, etag string, headers http.Header) (map[string]any, error) {
+	resp, _, err := srv.RawQueryWithHeaders(method, path, body, etag, headers)
 	if err != nil {
 		return nil, fail(method+" "+path, err)
 	}
