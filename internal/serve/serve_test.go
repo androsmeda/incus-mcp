@@ -1,10 +1,14 @@
 package serve_test
 
 import (
+	"fmt"
+	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
@@ -71,5 +75,35 @@ func TestHTTPBodyLimit(t *testing.T) {
 	h.ServeHTTP(w, r)
 	if w.Code != http.StatusRequestEntityTooLarge {
 		t.Fatalf("status %d, want 413: %.200s", w.Code, w.Body.String())
+	}
+}
+
+// A client that sends headers and then stalls mid-body is cut off by ReadTimeout.
+func TestHTTPSlowBodyClosed(t *testing.T) {
+	s := mcp.NewServer(&mcp.Implementation{Name: "incus-mcp", Version: "test"}, nil)
+	srv := serve.NewServerForTest(s, &config.Config{HTTPToken: token, AllowedHosts: []string{"incus-mcp:8000"}})
+	if srv.ReadTimeout != 30*time.Second || srv.WriteTimeout < 5*time.Minute {
+		t.Fatalf("timeouts: read %v write %v", srv.ReadTimeout, srv.WriteTimeout)
+	}
+	srv.ReadTimeout = 300 * time.Millisecond // keep the test fast; the default is checked above
+
+	ts := httptest.NewUnstartedServer(srv.Handler)
+	ts.Config = srv
+	ts.Start()
+	defer ts.Close()
+
+	conn, err := net.Dial("tcp", ts.Listener.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	_, err = fmt.Fprintf(conn, "POST /mcp HTTP/1.1\r\nHost: incus-mcp:8000\r\nAuthorization: Bearer %s\r\nContent-Type: application/json\r\nContent-Length: 1000\r\n\r\n{", token)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Never send the rest of the body: the server must give up and close.
+	_ = conn.SetReadDeadline(time.Now().Add(5 * time.Second))
+	if _, err := io.ReadAll(conn); err != nil {
+		t.Fatalf("connection not closed by the server within the timeout: %v", err)
 	}
 }

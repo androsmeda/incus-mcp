@@ -27,12 +27,7 @@ func Stdio(ctx context.Context, s *mcp.Server) error {
 
 // HTTP serves streamable HTTP at /mcp until ctx ends.
 func HTTP(ctx context.Context, s *mcp.Server, c *config.Config, log *slog.Logger) error {
-	srv := &http.Server{
-		Addr:              c.HTTPAddr,
-		Handler:           Handler(s, c),
-		ReadHeaderTimeout: 10 * time.Second,
-		IdleTimeout:       2 * time.Minute,
-	}
+	srv := newServer(s, c)
 	go func() {
 		<-ctx.Done()
 		// ctx is already done here; WithoutCancel keeps its values but gives Shutdown its own 10 s.
@@ -45,6 +40,21 @@ func HTTP(ctx context.Context, s *mcp.Server, c *config.Config, log *slog.Logger
 		return err
 	}
 	return nil
+}
+
+// newServer builds the http.Server. ReadTimeout bounds headers plus body, so a client cannot hold a
+// connection open by sending the body slowly. WriteTimeout is 5 minutes, above the longest tool
+// call (exec, events).
+func newServer(s *mcp.Server, c *config.Config) *http.Server {
+	return &http.Server{
+		Addr:              c.HTTPAddr,
+		Handler:           Handler(s, c),
+		ReadHeaderTimeout: 10 * time.Second,
+		ReadTimeout:       30 * time.Second,
+		WriteTimeout:      5 * time.Minute,
+		IdleTimeout:       2 * time.Minute,
+		MaxHeaderBytes:    16 << 10,
+	}
 }
 
 // maxBody caps a request body. The largest legitimate request is an incus_plan with 20 ops, far
