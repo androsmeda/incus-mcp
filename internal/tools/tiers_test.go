@@ -76,4 +76,7 @@ func TestCriticalToolsAreDestructiveAndOnlyInAllMode(t *testing.T) {
 			t.Fatalf("%s annotations: %+v", name, a)
 		}
 	}
+	if d := all["incus_plan_critical"].Description; strings.Contains(d, "incus_apply is called") || strings.Contains(d, "refused here") {
+		t.Fatalf("incus_plan_critical describes incus_plan: %s", d)
+	}
 }
