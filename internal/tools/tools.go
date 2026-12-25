@@ -66,9 +66,22 @@ func (d *Deps) project(p string) incus.InstanceServer {
 
 // secretKey matches config keys whose values are credentials. Their values are replaced in every
 // answer; the key stays, so a model can still see that it is set.
-var secretKey = regexp.MustCompile(`(?i)(password|passwd|secret|token|private[._-]?key|client[._-]?key|api[._-]?key)`)
+// The provider environment of ACME and cloud-init's user and vendor data hold credentials as free
+// text, so they are hidden whole.
+var secretKey = regexp.MustCompile(`(?i)(password|passwd|passphrase|secret|token|systemd\.credential|cookie|webhook|hmac|(^|[._-])(pass|pwd|psk|dsn)$|[._-]key$|private[._-]?key|client[._-]?key|api[._-]?key|provider\.environment|(user|vendor)-data)`)
+
+// urlCreds is the password in scheme://user:password@host, in any value.
+var urlCreds = regexp.MustCompile(`([A-Za-z][A-Za-z0-9+.-]*://[^\s:/@]*:)[^\s/@]+@`)
 
 const hidden = "<hidden>"
+
+// maskValue hides the value of a secret-looking key, and a URL's password in any other value.
+func maskValue(k, v string) string {
+	if v != "" && secretKey.MatchString(k) {
+		return hidden
+	}
+	return urlCreds.ReplaceAllString(v, "${1}"+hidden+"@")
+}
 
 func maskConfig(c map[string]string) map[string]string {
 	if c == nil {
@@ -76,10 +89,7 @@ func maskConfig(c map[string]string) map[string]string {
 	}
 	out := make(map[string]string, len(c))
 	for k, v := range c {
-		if secretKey.MatchString(k) && v != "" {
-			v = hidden
-		}
-		out[k] = v
+		out[k] = maskValue(k, v)
 	}
 	return out
 }

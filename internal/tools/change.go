@@ -368,14 +368,7 @@ func maskedDiff(before, after map[string]string) map[string]any {
 		if inB == inA && b == a {
 			continue
 		}
-		if secretKey.MatchString(k) {
-			if inB {
-				b = hidden
-			}
-			if inA {
-				a = hidden
-			}
-		}
+		b, a = maskValue(k, b), maskValue(k, a)
 		switch {
 		case !inB:
 			diff[k] = map[string]any{"set": a}

@@ -20,7 +20,7 @@ Reads are always on. Each is annotated read-only and closed-world.
 | `incus_events` | Listens on the event stream for up to 60 seconds and returns what came: lifecycle, operation and logging events |
 | `incus_get` | Any other GET on the REST API, with the path checked against the Incus REST spec. Large JSON comes in pages; files, logs, metrics and exports come back as text or are saved to a file (see below) |
 
-Config values whose key looks like a secret (password, secret, token, private key, API key) come back as `<hidden>` in every answer, the audit log included.
+Config values whose key looks like a secret (password, secret, token, a key ending in `_key` and the like) come back as `<hidden>` in every answer, the audit log included. So do cloud-init user and vendor data, the password in a URL, and the secrets of websocket operations.
 
 With `INCUS_MCP_TOOLS=all` four more tools appear:
 
@@ -44,9 +44,9 @@ The ops:
 
 ## How changes stay safe
 
-Three switches decide what an apply may do. `INCUS_MCP_WRITE=1` allows creates and changes. `INCUS_MCP_DELETE=1` also allows deletes, snapshot restores and rebuilds, since a restore or a rebuild overwrites the disk. `INCUS_MCP_EXEC=1` allows running commands. A plan that needs a switch the server lacks is refused when it is made, and the switch is checked again on apply. Raw `api` calls are counted the same way: a rebuild through the API needs `INCUS_MCP_DELETE`, and an exec, a file write or a template change inside an instance needs `INCUS_MCP_EXEC`. So does `files-push`.
+Three switches decide what an apply may do. `INCUS_MCP_WRITE=1` allows creates and changes. `INCUS_MCP_DELETE=1` also allows deletes, snapshot restores and rebuilds, since a restore or a rebuild overwrites the disk. `INCUS_MCP_EXEC=1` allows running commands. A plan that needs a switch the server lacks is refused when it is made, and the switch is checked again on apply. Raw `api` calls are counted the same way: a rebuild, or a copy that refreshes an existing instance or volume, needs `INCUS_MCP_DELETE`, and an exec, a file write or a template change inside an instance needs `INCUS_MCP_EXEC`. So does `files-push`.
 
-Some changes give root on the host, and those need `INCUS_MCP_WRITE=1` and `INCUS_MCP_EXEC=1` together: a `raw.*` key (a `raw.lxc` hook or `raw.dnsmasq`, for example), `linux.kernel_modules`, a privileged container, a host device (unix, GPU, USB, PCI, proxy) or a disk from a host path, a profile that carries one of these, and trusting a certificate or a new cluster member. The plan shows such a step with `host_access` and counts it as exec. The list follows what Incus blocks in a restricted project. For Incus itself to refuse them too, trust the server's certificate with `--restricted --projects=...` and set `restricted=true` on those projects.
+Some changes give root on the host, and those need `INCUS_MCP_WRITE=1` and `INCUS_MCP_EXEC=1` together: a `raw.*` key (a `raw.lxc` hook or `raw.dnsmasq`, for example), `linux.kernel_modules`, a privileged container, a host device (unix, GPU, USB, PCI, proxy) or a disk from a host path, a profile that carries one of these, a copy of an instance or snapshot that has one, importing an instance backup, and trusting a certificate or a new cluster member. The plan shows such a step with `host_access` and counts it as exec. The list follows what Incus blocks in a restricted project. For Incus itself to refuse them too, trust the server's certificate with `--restricted --projects=...` and set `restricted=true` on those projects.
 
 Before anything runs, an op is refused if its object is missing, already in the wanted state, still in use (for deletes) or badly named. An instance-update that would change nothing is refused too.
 

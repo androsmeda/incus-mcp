@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"net/url"
 	"os"
@@ -271,17 +272,24 @@ func withProject(raw, project, def string) (string, error) {
 	return u.String(), nil
 }
 
-// maskAny hides secret-looking string values anywhere in a decoded JSON value.
+// maskAny hides secret-looking values anywhere in a decoded JSON value: strings and lists of
+// strings under a secret-looking key, and the secrets that open an operation's websockets.
 func maskAny(v any) any {
 	switch t := v.(type) {
+	case string:
+		return maskValue("", t)
 	case map[string]any:
+		socket := t["class"] == "websocket"
 		out := make(map[string]any, len(t))
 		for k, val := range t {
-			if s, ok := val.(string); ok && s != "" && secretKey.MatchString(k) {
-				out[k] = hidden
-				continue
+			switch {
+			case socket && k == "metadata":
+				out[k] = maskSockets(val)
+			case secretKey.MatchString(k):
+				out[k] = maskStrings(val)
+			default:
+				out[k] = maskAny(val)
 			}
-			out[k] = maskAny(val)
 		}
 		return out
 	case []any:
@@ -292,6 +300,83 @@ func maskAny(v any) any {
 		return out
 	}
 	return v
+}
+
+// maskStrings hides a string, or the strings of a list. Objects are read by their own keys.
+func maskStrings(v any) any {
+	switch t := v.(type) {
+	case string:
+		if t != "" {
+			return hidden
+		}
+	case []any:
+		out := make([]any, len(t))
+		for i, val := range t {
+			out[i] = maskStrings(val)
+		}
+		return out
+	case map[string]any:
+		return maskAny(t)
+	}
+	return v
+}
+
+// maskSockets masks the metadata of a websocket operation. Each string in it, and in its fds, may
+// be the secret that attaches to a running exec, console or migration; only the names that never
+// are stay readable.
+func maskSockets(v any) any {
+	m, ok := v.(map[string]any)
+	if !ok {
+		return maskStrings(v)
+	}
+	out := make(map[string]any, len(m))
+	for k, val := range m {
+		switch k {
+		case "command", "environment", "interactive", "return", "output":
+			out[k] = maskAny(val)
+		case "fds":
+			fds, _ := val.(map[string]any)
+			names := make(map[string]any, len(fds))
+			for fd, secret := range fds {
+				names[fd] = maskStrings(secret)
+			}
+			out[k] = names
+		default:
+			out[k] = maskStrings(val)
+		}
+	}
+	return out
+}
+
+// checkBody refuses a body whose fields, at the top or in source, the checks could read differently
+// from Incus. Go's JSON decoder ignores case (and folds a few non-ASCII letters), so
+// {"Restore": ...} restores.
+func checkBody(body any) error {
+	m, ok := body.(map[string]any)
+	if !ok {
+		return nil
+	}
+	for k := range m {
+		if strings.Trim(k, "abcdefghijklmnopqrstuvwxyz0123456789_-") != "" {
+			return fmt.Errorf("body field %q: write Incus's field names in lower case, as its API documents them", k)
+		}
+	}
+	if src, ok := m["source"].(map[string]any); ok {
+		return checkBody(src)
+	}
+	return nil
+}
+
+// checkContent refuses a JSON object sent as raw content, which the checks on a body would not see.
+// Files and templates may hold anything.
+func checkContent(tmpl string, b []byte) error {
+	if strings.HasSuffix(tmpl, "/files") || strings.HasSuffix(tmpl, "/metadata/templates") {
+		return nil
+	}
+	if bytes.HasPrefix(bytes.TrimLeft(b, " \t\r\n"), []byte("{")) {
+		return errors.New("the content is a JSON object: send it as body, so that the plan can check and show it")
+	}
+	return nil
 }
 
 // rawKind decides which switch a raw write needs.
@@ -307,6 +392,10 @@ func rawKind(method, tmpl string, body any) string {
 	}
 	if m, ok := body.(map[string]any); ok {
 		if r, ok := m["restore"].(string); ok && r != "" {
+			return kindDelete
+		}
+		// A copy or migration with refresh overwrites an instance or volume that exists.
+		if src, ok := m["source"].(map[string]any); ok && src["refresh"] == true {
 			return kindDelete
 		}
 	}
@@ -350,7 +439,57 @@ func rawHost(srv incus.InstanceServer, method, tmpl, path string, body, before a
 	if p := u.Query().Get("project"); p != "" {
 		srv = srv.UseProject(p)
 	}
-	return profileAccess(srv, stringList(m["profiles"]), have)
+	names := stringList(m["profiles"])
+	if method == "POST" && tmpl == "/1.0/instances" {
+		inherited := []string{"default"} // what Incus attaches when the body names no profiles
+		if src, ok := m["source"].(map[string]any); ok && src["type"] == "copy" {
+			from, err := copySource(srv, src)
+			if err != nil {
+				return "", err
+			}
+			if h := copiedAccess(from, stringMap(m["config"]), devices); h != "" {
+				return "copied from the source: " + h, nil
+			}
+			inherited = from.Profiles
+		}
+		if m["profiles"] == nil {
+			names = inherited
+		}
+	}
+	return profileAccess(srv, names, have)
+}
+
+// copySource reads the instance or snapshot (instance/snapshot) that a copy starts from.
+func copySource(srv incus.InstanceServer, src map[string]any) (*api.InstancePut, error) {
+	name, _ := src["source"].(string)
+	if p, _ := src["project"].(string); p != "" {
+		srv = srv.UseProject(p)
+	}
+	if inst, snap, ok := strings.Cut(name, "/"); ok {
+		s, _, err := srv.GetInstanceSnapshot(inst, snap)
+		if err != nil {
+			return nil, fail("read the copy source "+name, err)
+		}
+		return &api.InstancePut{Config: s.Config, Devices: s.Devices, Profiles: s.Profiles}, nil
+	}
+	i, _, err := srv.GetInstance(name)
+	if err != nil {
+		return nil, fail("read the copy source "+name, err)
+	}
+	return &i.InstancePut, nil
+}
+
+// copiedAccess is hostAccess for the config and devices a copy takes over from its source: all
+// that the request does not set itself.
+func copiedAccess(from *api.InstancePut, config map[string]string, devices map[string]map[string]string) string {
+	c, devs := maps.Clone(map[string]string(from.Config)), maps.Clone(map[string]map[string]string(from.Devices))
+	for k := range config {
+		delete(c, k)
+	}
+	for k := range devices {
+		delete(devs, k)
+	}
+	return hostAccess(c, devs)
 }
 
 func stringList(v any) []string {
@@ -399,10 +538,7 @@ func rawHeaders(in map[string]string) (http.Header, map[string]string, error) {
 			return nil, nil, fmt.Errorf("header %s is set by the server, not by a raw call", ck)
 		}
 		h.Set(ck, v)
-		if secretKey.MatchString(ck) && v != "" {
-			v = hidden
-		}
-		shown[ck] = v
+		shown[ck] = maskValue(ck, v)
 	}
 	return h, shown, nil
 }
@@ -454,6 +590,9 @@ func buildAPI(d *Deps, in opIn) (*step, error) {
 	if err != nil {
 		return nil, err
 	}
+	if err := errors.Join(checkContent(tmpl, raw), checkBody(in.Body)); err != nil {
+		return nil, err
+	}
 	if hasRaw && in.Body != nil {
 		return nil, errors.New("send body (JSON) or a raw content, not both")
 	}
@@ -488,6 +627,9 @@ func buildAPI(d *Deps, in opIn) (*step, error) {
 	host, err := rawHost(srv, method, tmpl, path, in.Body, changes["before"])
 	if err != nil {
 		return nil, err
+	}
+	if hasRaw && tmpl == "/1.0/instances" {
+		host = "imports an instance backup, whose config and devices are not checked"
 	}
 	return &step{
 		Target: in.Path, Kind: kind, Changes: changes, Host: host, Warning: warning,

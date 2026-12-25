@@ -186,6 +186,15 @@ func (f *Incus) serveWrite(w http.ResponseWriter, r *http.Request) bool {
 		inst.Snapshots = append(inst.Snapshots, api.InstanceSnapshot{Name: req.Name, Stateful: req.Stateful, CreatedAt: time.Now().UTC()})
 		f.asyncOK(w, nil)
 
+	case len(parts) == 4 && parts[2] == "snapshots" && r.Method == http.MethodGet:
+		for _, s := range inst.Snapshots {
+			if s.Name == parts[3] {
+				f.sync(w, s, "")
+				return true
+			}
+		}
+		f.fail(w, http.StatusNotFound, "Instance snapshot not found")
+
 	case len(parts) == 4 && parts[2] == "snapshots" && r.Method == http.MethodDelete:
 		kept := inst.Snapshots[:0]
 		for _, s := range inst.Snapshots {
