@@ -20,7 +20,7 @@ Reads are always on. Each is annotated read-only and closed-world.
 | `incus_events` | Listens on the event stream for up to 60 seconds and returns what came: lifecycle, operation and logging events |
 | `incus_get` | Any other GET on the REST API, with the path checked against the Incus REST spec. Large JSON comes in pages; files, logs, metrics and exports come back as text or are saved to a file (see below) |
 
-Config values whose key looks like a secret (password, secret, token, private key, API key) come back as `<hidden>` in every answer, the audit log included.
+Config values whose key looks like a secret (password, secret, token, a key ending in `_key` and the like) come back as `<hidden>` in every answer, the audit log included. So do cloud-init user and vendor data, the password in a URL, and the secrets of websocket operations.
 
 With `INCUS_MCP_TOOLS=all` four more tools appear:
 

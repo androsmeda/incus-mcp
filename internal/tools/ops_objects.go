@@ -258,8 +258,11 @@ func stringMap(v any) map[string]string {
 	out := map[string]string{}
 	if m, ok := v.(map[string]any); ok {
 		for k, val := range m {
-			if s, ok := val.(string); ok {
-				out[k] = s
+			switch t := val.(type) {
+			case string:
+				out[k] = t
+			case bool, float64: // Incus takes these in a config and stores them as text
+				out[k] = fmt.Sprint(t)
 			}
 		}
 	}

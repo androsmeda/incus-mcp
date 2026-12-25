@@ -80,6 +80,39 @@ func TestAPIStepKindsAndETag(t *testing.T) {
 	}
 }
 
+// Incus decodes a body more freely than a check on exact names and strings: field names in any
+// case, a flag as true instead of "true", and JSON sent as raw content.
+func TestRawBodyCannotHideWhatItDoes(t *testing.T) {
+	f := fake.New(t)
+	cs, _ := changeSession(t, f, true, false, false)
+	web := "/1.0/instances/web"
+	for _, c := range []struct {
+		op   map[string]any
+		want string
+	}{
+		{map[string]any{"method": "PUT", "path": web, "body": map[string]any{"Restore": "before-upgrade"}}, "lower case"},
+		{map[string]any{"method": "PUT", "path": web, "body": map[string]any{"re\u017ftore": "before-upgrade"}}, "lower case"},
+		{map[string]any{"method": "PATCH", "path": web, "body": map[string]any{"CONFIG": map[string]any{"raw.lxc": "x"}}}, "lower case"},
+		{map[string]any{"method": "PATCH", "path": web, "body": map[string]any{"config": map[string]any{"security.privileged": true}}}, "root on the host"},
+		{map[string]any{"method": "PATCH", "path": web, "body": map[string]any{"config": map[string]any{"security.privileged": 1}}}, "root on the host"},
+		{map[string]any{"method": "PUT", "path": web, "content": ` {"restore": "before-upgrade"} x`}, "send it as body"},
+		{map[string]any{"method": "PUT", "path": web, "content_base64": "Cgl7InJlc3RvcmUiOiAic25hcDAifQ=="}, "send it as body"},
+		{map[string]any{"method": "POST", "path": "/1.0/instances", "content": "a backup tarball"}, "root on the host"},
+	} {
+		c.op["op"] = "api"
+		if e := planErr(t, cs, c.op); !strings.Contains(e, c.want) {
+			t.Errorf("%v: %s", c.op, e)
+		}
+	}
+
+	ok := planOps(t, cs, map[string]any{"op": "api", "method": "PATCH", "path": web, "body": map[string]any{"config": map[string]any{"security.privileged": false, "limits.cpu": 2}}})
+	if ok["expect"] != "0 create, 1 change, 0 delete, 0 exec" {
+		t.Fatalf("plain change: %v", ok)
+	}
+	files, _ := changeSession(t, f, true, false, true)
+	planOps(t, files, map[string]any{"op": "api", "method": "POST", "path": web + "/files?path=/x.json", "content": `{"a": 1}`})
+}
+
 func TestProfileSteps(t *testing.T) {
 	f := fake.New(t)
 	cs, _ := changeSession(t, f, true, true, false)
