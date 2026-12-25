@@ -113,6 +113,69 @@ func TestRawBodyCannotHideWhatItDoes(t *testing.T) {
 	planOps(t, files, map[string]any{"op": "api", "method": "POST", "path": web + "/files?path=/x.json", "content": `{"a": 1}`})
 }
 
+// A copy with refresh overwrites its target, and a copy takes over the config, devices and profiles
+// of its source.
+func TestRawCopyIsJudgedByItsSource(t *testing.T) {
+	f := fake.New(t)
+	f.Profiles["hostdisk"] = &api.Profile{Name: "hostdisk", ProfilePut: api.ProfilePut{Devices: api.DevicesMap{"h": {"type": "disk", "source": "/etc", "path": "/h"}}}}
+	f.Instances["default/priv"] = &api.InstanceFull{
+		Instance:  api.Instance{Name: "priv", InstancePut: api.InstancePut{Config: api.ConfigMap{"security.privileged": "true"}}},
+		Snapshots: []api.InstanceSnapshot{{Name: "s0", Config: api.ConfigMap{"raw.lxc": "x"}}},
+	}
+	f.Instances["default/prof"] = &api.InstanceFull{Instance: api.Instance{Name: "prof", InstancePut: api.InstancePut{Profiles: []string{"hostdisk"}}}}
+	cs, _ := changeSession(t, f, true, false, false)
+	post := func(source map[string]any, more map[string]any) map[string]any {
+		body := map[string]any{"name": "new", "source": source}
+		for k, v := range more {
+			body[k] = v
+		}
+		return map[string]any{"op": "api", "method": "POST", "path": "/1.0/instances", "body": body}
+	}
+	from := func(name string) map[string]any { return map[string]any{"type": "copy", "source": name} }
+
+	volume := map[string]any{"op": "api", "method": "POST", "path": "/1.0/storage-pools/default/volumes/custom",
+		"body": map[string]any{"name": "data", "source": map[string]any{"type": "copy", "name": "other", "pool": "default", "refresh": true}}}
+	for _, c := range []struct {
+		op   map[string]any
+		want string
+	}{
+		{post(map[string]any{"type": "copy", "source": "web", "refresh": true}, nil), "INCUS_MCP_DELETE"},
+		{volume, "INCUS_MCP_DELETE"},
+		{post(map[string]any{"type": "copy", "source": "web", "Refresh": true}, nil), "lower case"},
+		{post(from("priv"), nil), "security.privileged"},
+		{post(from("priv/s0"), nil), "raw.lxc"},
+		{post(from("prof"), nil), "hostdisk"},
+		{post(from("gone"), nil), "copy source"},
+	} {
+		if e := planErr(t, cs, c.op); !strings.Contains(e, c.want) {
+			t.Errorf("%v: %s", c.op, e)
+		}
+	}
+
+	for _, op := range []map[string]any{
+		post(from("web"), nil),
+		post(from("priv"), map[string]any{"config": map[string]any{"security.privileged": "false"}}),
+		post(from("prof"), map[string]any{"profiles": []any{"default"}}),
+	} {
+		if p := planOps(t, cs, op); p["expect"] != "0 create, 1 change, 0 delete, 0 exec" {
+			t.Errorf("%v: %v", op, p["expect"])
+		}
+	}
+}
+
+// Incus attaches the default profile when a create names none.
+func TestCreateChecksTheDefaultProfile(t *testing.T) {
+	f := fake.New(t)
+	f.Profiles["default"].Config = api.ConfigMap{"security.privileged": "true"}
+	cs, _ := changeSession(t, f, true, false, false)
+	raw := map[string]any{"op": "api", "method": "POST", "path": "/1.0/instances", "body": map[string]any{"name": "new", "source": map[string]any{"type": "none"}}}
+	for _, op := range []map[string]any{raw, {"op": "instance-create", "name": "new", "image": "images:debian/13"}} {
+		if e := planErr(t, cs, op); !strings.Contains(e, "profile default") {
+			t.Errorf("%v: %s", op, e)
+		}
+	}
+}
+
 func TestProfileSteps(t *testing.T) {
 	f := fake.New(t)
 	cs, _ := changeSession(t, f, true, true, false)

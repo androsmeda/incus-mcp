@@ -94,7 +94,11 @@ func buildCreate(d *Deps, in opIn) (*step, error) {
 	} else if !notFound(err) {
 		return nil, fail("check instance "+in.Name, err)
 	}
-	host, err := profileAccess(srv, in.Profiles, nil)
+	attached := in.Profiles
+	if attached == nil {
+		attached = []string{"default"} // what Incus attaches when none are named
+	}
+	host, err := profileAccess(srv, attached, nil)
 	if err != nil {
 		return nil, err
 	}

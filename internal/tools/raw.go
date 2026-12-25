@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"net/url"
 	"os"
@@ -347,8 +348,9 @@ func maskSockets(v any) any {
 	return out
 }
 
-// checkBody refuses a body whose top-level fields the checks could read differently from Incus.
-// Go's JSON decoder ignores case (and folds a few non-ASCII letters), so {"Restore": ...} restores.
+// checkBody refuses a body whose fields, at the top or in source, the checks could read differently
+// from Incus. Go's JSON decoder ignores case (and folds a few non-ASCII letters), so
+// {"Restore": ...} restores.
 func checkBody(body any) error {
 	m, ok := body.(map[string]any)
 	if !ok {
@@ -358,6 +360,9 @@ func checkBody(body any) error {
 		if strings.Trim(k, "abcdefghijklmnopqrstuvwxyz0123456789_-") != "" {
 			return fmt.Errorf("body field %q: write Incus's field names in lower case, as its API documents them", k)
 		}
+	}
+	if src, ok := m["source"].(map[string]any); ok {
+		return checkBody(src)
 	}
 	return nil
 }
@@ -387,6 +392,10 @@ func rawKind(method, tmpl string, body any) string {
 	}
 	if m, ok := body.(map[string]any); ok {
 		if r, ok := m["restore"].(string); ok && r != "" {
+			return kindDelete
+		}
+		// A copy or migration with refresh overwrites an instance or volume that exists.
+		if src, ok := m["source"].(map[string]any); ok && src["refresh"] == true {
 			return kindDelete
 		}
 	}
@@ -430,7 +439,57 @@ func rawHost(srv incus.InstanceServer, method, tmpl, path string, body, before a
 	if p := u.Query().Get("project"); p != "" {
 		srv = srv.UseProject(p)
 	}
-	return profileAccess(srv, stringList(m["profiles"]), have)
+	names := stringList(m["profiles"])
+	if method == "POST" && tmpl == "/1.0/instances" {
+		inherited := []string{"default"} // what Incus attaches when the body names no profiles
+		if src, ok := m["source"].(map[string]any); ok && src["type"] == "copy" {
+			from, err := copySource(srv, src)
+			if err != nil {
+				return "", err
+			}
+			if h := copiedAccess(from, stringMap(m["config"]), devices); h != "" {
+				return "copied from the source: " + h, nil
+			}
+			inherited = from.Profiles
+		}
+		if m["profiles"] == nil {
+			names = inherited
+		}
+	}
+	return profileAccess(srv, names, have)
+}
+
+// copySource reads the instance or snapshot (instance/snapshot) that a copy starts from.
+func copySource(srv incus.InstanceServer, src map[string]any) (*api.InstancePut, error) {
+	name, _ := src["source"].(string)
+	if p, _ := src["project"].(string); p != "" {
+		srv = srv.UseProject(p)
+	}
+	if inst, snap, ok := strings.Cut(name, "/"); ok {
+		s, _, err := srv.GetInstanceSnapshot(inst, snap)
+		if err != nil {
+			return nil, fail("read the copy source "+name, err)
+		}
+		return &api.InstancePut{Config: s.Config, Devices: s.Devices, Profiles: s.Profiles}, nil
+	}
+	i, _, err := srv.GetInstance(name)
+	if err != nil {
+		return nil, fail("read the copy source "+name, err)
+	}
+	return &i.InstancePut, nil
+}
+
+// copiedAccess is hostAccess for the config and devices a copy takes over from its source: all
+// that the request does not set itself.
+func copiedAccess(from *api.InstancePut, config map[string]string, devices map[string]map[string]string) string {
+	c, devs := maps.Clone(map[string]string(from.Config)), maps.Clone(map[string]map[string]string(from.Devices))
+	for k := range config {
+		delete(c, k)
+	}
+	for k := range devices {
+		delete(devs, k)
+	}
+	return hostAccess(c, devs)
 }
 
 func stringList(v any) []string {
